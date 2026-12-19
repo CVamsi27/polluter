@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,9 +40,15 @@ export function toAbsolute(root: string, file: string): string {
 }
 
 export class VitestRunner implements SequenceRunner {
+  private readonly root: string;
   private signal: AbortSignal | undefined;
 
   constructor(private readonly options: VitestRunnerOptions) {
+    try {
+      this.root = realpathSync(options.root);
+    } catch {
+      this.root = path.resolve(options.root);
+    }
     this.signal = options.signal;
   }
 
@@ -60,14 +66,14 @@ export class VitestRunner implements SequenceRunner {
     if (duplicates.length > 0) {
       throw new Error(
         `These test files belong to more than one Vitest project; choose one with --project: ${[...new Set(duplicates)]
-          .map((d) => toRelative(this.options.root, d))
+          .map((d) => toRelative(this.root, d))
           .join(', ')}`,
       );
     }
     const fileProjects: Record<string, string> = {};
     const files: string[] = [];
     for (const file of result.files) {
-      const rel = toRelative(this.options.root, file.moduleId);
+      const rel = toRelative(this.root, file.moduleId);
       files.push(rel);
       fileProjects[rel] = file.project;
     }
@@ -81,7 +87,7 @@ export class VitestRunner implements SequenceRunner {
   }
 
   async run(files: string[], label: string): Promise<RunObservation> {
-    const absolute = files.map((f) => toAbsolute(this.options.root, f));
+    const absolute = files.map((f) => toAbsolute(this.root, f));
     const { result, durationMs, timedOut, interrupted, logFile, exitDetail } = await this.invoke<RunResult>(
       { mode: 'run', files: absolute },
       label,
@@ -91,7 +97,7 @@ export class VitestRunner implements SequenceRunner {
     if (!result) return { kind: 'runner-error', message: `Runner exited without a result (${exitDetail}).${logHint(logFile)}`, durationMs, logFile };
     if (!result.ok) return { kind: 'runner-error', message: result.error, durationMs, logFile };
 
-    const root = this.options.root;
+    const root = this.root;
     if (result.sortedOrder.length === 0 && result.unhandledErrors.length > 0) {
       return {
         kind: 'runner-error',
@@ -136,7 +142,7 @@ export class VitestRunner implements SequenceRunner {
     const resultPath = path.join(work, 'result.json');
     const request = {
       ...partial,
-      root: o.root,
+      root: this.root,
       config: o.config,
       project: o.project,
       ...(o.isolate !== undefined ? { isolate: o.isolate } : {}),
@@ -156,7 +162,7 @@ export class VitestRunner implements SequenceRunner {
     const started = performance.now();
     return new Promise((resolve) => {
       const child = spawn(process.execPath, [DRIVER, requestPath], {
-        cwd: o.root,
+        cwd: this.root,
         env: { ...process.env, ...o.env, FORCE_COLOR: '0', POLLUTER: '1' },
         stdio: ['ignore', logFd, logFd],
         detached: process.platform !== 'win32',

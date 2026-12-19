@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -219,6 +220,38 @@ describe('real Vitest fixtures', () => {
       expectCli(scoped, 0);
       const manifest = readLatest(ws.root);
       expectMinimized(manifest, ['shared/01-polluter.test.ts', 'shared/zz-victim.test.ts']);
+    },
+    120_000,
+  );
+
+  it(
+    'canonicalizes symlinked project roots and allows verifying from the real path',
+    () => {
+      const ws = workspace('globals');
+      const linkParent = mkdtempSync(path.join(os.tmpdir(), 'polluter-sym-'));
+      cleanups.push(() => rmSync(linkParent, { recursive: true, force: true }));
+      const linkPath = path.join(linkParent, 'project-link');
+      symlinkSync(ws.root, linkPath, 'dir');
+
+      const result = runCli([
+        'investigate',
+        '--root',
+        linkPath,
+        '--include',
+        '01-polluter.test.ts',
+        '--include',
+        'zz-victim.test.ts',
+        '--confirm',
+        '1',
+      ]);
+      expectCli(result, 0);
+      const manifest = readLatest(ws.root);
+      expectMinimized(manifest, ['01-polluter.test.ts', 'zz-victim.test.ts']);
+      expect(manifest.root).toBe(realpathSync(ws.root));
+      expect(manifest.sequence?.every((f) => !f.includes('..'))).toBe(true);
+
+      const verify = runCli(['verify', '--root', realpathSync(ws.root), 'latest', '--confirm', '1']);
+      expectCli(verify, 0);
     },
     120_000,
   );

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   Capsule,
@@ -207,7 +207,11 @@ function resolveRoot(p: ParsedArgs): string {
     isDir = false;
   }
   if (!isDir) throw new UsageError(`--root is not a directory: ${root}`);
-  return root;
+  try {
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
 }
 
 function resolveConfig(root: string, raw: string | undefined): string | undefined {

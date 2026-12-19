@@ -636,3 +636,36 @@ describe('Investigation: caching, resume, and interruption', () => {
     expect(store.find('same')?.id).toBe('e0001');
   });
 });
+
+describe('incomplete evidence', () => {
+  it('does not report a clean search when a seed times out', async () => {
+    const runner = new FakeRunner((files, label) =>
+      label === 'e0002' ? { kind: 'timeout', message: 'too slow', durationMs: 50 } : completed(files));
+    const result = await new Investigation(runner, new MemoryStore(), opts()).run();
+    expect(result.outcome).toBe('error');
+    expect(result.message).toContain('seed 1');
+    expect(result.message).toContain('too slow');
+  });
+
+  it('rejects a baseline that started files out of order', async () => {
+    const runner = new FakeRunner(files => completed(files, {}, { actualOrder: [...files].reverse() }));
+    const result = await new Investigation(runner, new MemoryStore(), opts()).run();
+    expect(result.outcome).toBe('error');
+    expect(result.message).toContain('did not honour');
+  });
+
+  it('keeps a probe timeout distinct from test instability', async () => {
+    const runner = new FakeRunner(files => files.length === 1
+      ? { kind: 'timeout', message: 'worker stuck', durationMs: 100 } : simpleBehavior(files));
+    const result = await new Investigation(runner, new MemoryStore(), opts()).run();
+    expect(result.outcome).toBe('error');
+    expect(result.message).toContain('worker stuck');
+  });
+});
+
+it('rejects a baseline with unhandled worker errors', async () => {
+  const runner = new FakeRunner(files => completed(files, {}, { unhandled: ['worker crashed'] }));
+  const result = await new Investigation(runner, new MemoryStore(), opts()).run();
+  expect(result.outcome).toBe('error');
+  expect(result.message).toContain('unhandled');
+});

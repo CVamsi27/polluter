@@ -1,7 +1,7 @@
 import { ddmin } from './ddmin.js';
 import { canonicalOrder, seededOrder } from './order.js';
 import type { Outcome, RunObservation, SequenceRunner, Verdict } from './types.js';
-import { classify, combine, failuresByFile } from './verdict.js';
+import { classify, combine, failuresByFile, runProblem } from './verdict.js';
 
 export type ExperimentKind =
   | 'baseline'
@@ -100,6 +100,7 @@ export interface InvestigationHooks {
 
 class BudgetExhausted extends Error {}
 class Interrupted extends Error {}
+class RunFailed extends Error {}
 
 const MAX_ERROR_MESSAGE = 1500;
 
@@ -130,6 +131,7 @@ export class Investigation {
     try {
       return await this.investigate();
     } catch (e) {
+      if (e instanceof RunFailed) return this.finish('error', e.message, { partial: this.partial });
       if (e instanceof BudgetExhausted) {
         return this.finish('budget-exhausted', `${e.message} The result is incomplete.`, { partial: this.partial });
       }
@@ -291,10 +293,7 @@ export class Investigation {
       const order = seededOrder(files, seed);
       this.log(`Discover: seed ${seed} (${i + 1}/${o.discoverSeeds})…`);
       const run = await this.suite('discover', order, seed);
-      if (!run.ok) {
-        this.log(`  runner error: ${run.message}`);
-        continue;
-      }
+      if (!run.ok) throw new RunFailed(`Discovery seed ${seed} failed: ${run.message}`);
       const failing = Object.keys(run.failures);
       const eligible = (excludeBaseline ? failing.filter((f) => !baselineFailing.has(f)) : failing).filter(
         (f) => !o.victim || f === o.victim,
@@ -398,6 +397,12 @@ export class Investigation {
     this.runs++;
     const observation = await this.runner.run(sequence, label);
     if (this.hooks.signal?.aborted) throw new Interrupted();
+    if (observation.kind === 'completed') {
+      const mismatch = runProblem(observation);
+      if (mismatch) {
+        return { kind: 'runner-error', message: mismatch, durationMs: observation.durationMs, logFile: observation.logFile };
+      }
+    }
     return observation;
   }
 
@@ -468,13 +473,16 @@ export class Investigation {
           message: c.note,
         }),
       );
-      // A clear disagreement already makes the experiment unstable.
+      // Operational errors require a retry after the underlying issue is resolved.
       if (c.verdict === 'runner-error' || c.verdict === 'timeout') break;
     }
     const verdict = combine(runs.map((r) => r.verdict!));
     this.store.append({ id, kind, key, startedAt, sequence, victim, target, verdict, runs });
     this.experiments++;
     this.log(`  ${id} ${kind} [${prefix.length}+victim] → ${verdict}`);
+    if (verdict === 'timeout' || verdict === 'runner-error') {
+      throw new RunFailed(`${id} ${kind} (${verdict}): ${runs.at(-1)?.message ?? 'no result'}`);
+    }
     return verdict;
   }
 }

@@ -32,6 +32,18 @@ export function normaliseTestPath(root: string, value: string): string {
   return path.relative(root, absolute).split(path.sep).join('/');
 }
 
+/** Literal project-relative file or directory selectors, preserving suite order. */
+export function selectFiles(files: string[], include: string[] = []): string[] {
+  if (!include.length) return files;
+  const selected = new Set<string>();
+  for (const scope of include) {
+    const matches = files.filter(file => scope === '.' || file === scope || file.startsWith(scope + '/'));
+    if (!matches.length) throw new UsageError(`No Vitest files matched --include ${scope}.`);
+    for (const file of matches) selected.add(file);
+  }
+  return files.filter(file => selected.has(file));
+}
+
 /**
  * Read an order file: one test file per line, in execution order. Blank lines
  * and lines starting with # are ignored. Paths may be absolute or relative to

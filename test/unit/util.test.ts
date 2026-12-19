@@ -5,6 +5,7 @@ import {
   VERSION,
   UsageError,
   normaliseTestPath,
+  selectFiles,
   parseNumberOption,
   parseIntOption,
   readOrderFile,
@@ -66,4 +67,10 @@ describe('CLI option helpers', () => {
     expect(() => readOrderFile(t.dir, 'missing.txt')).toThrow(UsageError);
     expect(() => readOrderFile(t.dir, 'missing.txt')).toThrow(/Order file not found/);
   });
+});
+
+it('selects whole directory components once and rejects unmatched selectors', () => {
+  const files = ['lib/a.test.ts', 'library/b.test.ts', 'lib/sub/c.test.ts'];
+  expect(selectFiles(files, ['lib', 'lib/sub'])).toEqual(['lib/a.test.ts', 'lib/sub/c.test.ts']);
+  expect(() => selectFiles(files, ['lib', 'missing'])).toThrow(UsageError);
 });

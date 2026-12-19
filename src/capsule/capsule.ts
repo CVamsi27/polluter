@@ -24,6 +24,7 @@ export interface Manifest {
   options: {
     config?: string;
     project?: string[];
+    include?: string[];
     confirm: number;
     probeRuns: number;
     maxRuns: number;
@@ -97,8 +98,10 @@ export class Capsule implements ExperimentStore {
 
   private index(record: ExperimentRecord): void {
     this.records.push(record);
-    // Later records (e.g. replays) never overwrite the first observation.
-    if (!this.byKey.has(record.key)) this.byKey.set(record.key, record);
+    // Operational failures remain evidence but must be retried on resume.
+    const reusable = record.runs.length > 0 && record.runs.every(run =>
+      run.kind === 'completed' && !run.unhandledErrors && run.verdict !== 'runner-error' && run.verdict !== 'timeout');
+    if (reusable && !this.byKey.has(record.key)) this.byKey.set(record.key, record);
     const n = Number.parseInt(record.id.replace(/^e/, '').split('-')[0] ?? '0', 10);
     if (Number.isFinite(n)) this.counter = Math.max(this.counter, n);
   }

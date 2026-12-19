@@ -295,3 +295,17 @@ describe('capsule workflow', () => {
     120_000,
   );
 });
+
+it('preserves the selected files through resume and verification', () => {
+  const ws = workspace('globals');
+  const run = (...args: string[]) => runCli(['investigate', '--root', ws.root, ...args]);
+  expectCli(run('--include', 'missing'), 2);
+  expectCli(run('--include', './01-polluter.test.ts', '--include', 'zz-victim.test.ts',
+    '--confirm', '1', '--max-runs', '1'), 1);
+  expect(readLatest(ws.root).suite.fileCount).toBe(2);
+  expectCli(run('--resume', 'latest', '--max-runs', '30'), 0);
+  const manifest = readLatest(ws.root);
+  expectMinimized(manifest, ['01-polluter.test.ts', 'zz-victim.test.ts']);
+  expect(manifest.result?.order).toEqual(['01-polluter.test.ts', 'zz-victim.test.ts']);
+  expectCli(runCli(['verify', '--root', ws.root, 'latest']), 0);
+}, 60000);

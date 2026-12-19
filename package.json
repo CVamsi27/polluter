@@ -1,0 +1,55 @@
+{
+  "name": "polluter",
+  "version": "0.1.0",
+  "description": "Find the test that pollutes another: reduce order-dependent Vitest failures to a minimal, verified, replayable reproduction.",
+  "homepage": "https://github.com/CVamsi27/polluter#readme",
+  "bugs": {
+    "url": "https://github.com/CVamsi27/polluter/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CVamsi27/polluter.git"
+  },
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "polluter": "./dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "vitest run test/unit",
+    "test:integration": "npm run build && vitest run test/integration",
+    "test:cross-version": "npm run build && node scripts/cross-version.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "vitest",
+    "flaky",
+    "flaky-tests",
+    "test-pollution",
+    "order-dependent",
+    "delta-debugging",
+    "bisect",
+    "testing"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "polluter-fixture-env",
+  "private": true,
+  "type": "module"
+}

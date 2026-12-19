@@ -40,7 +40,7 @@ tests. It writes only under `.polluter/`.
 
 ## Requirements and supported runners
 
-- Node.js **20+** (your installed Vitest version may require a newer Node).
+- Node.js **22.12+** (your installed Vitest version may require a newer Node).
 - Vitest **3.2+, 4.x, or 5.x**, installed in the project being investigated.
 - File-level ordering only: a “test file” is the smallest unit. Within-file
   order, parallel-worker interactions, Jest, and other runners are out of scope

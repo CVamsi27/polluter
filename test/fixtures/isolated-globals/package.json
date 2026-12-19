@@ -1,0 +1,5 @@
+{
+  "name": "polluter-fixture-isolated-globals",
+  "private": true,
+  "type": "module"
+}

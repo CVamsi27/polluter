@@ -165,3 +165,36 @@ it('omits operational error text from exported summaries unless explicitly reque
   const detailed = sanitizeManifest(manifest, { root: ROOT, includeErrors: true });
   expect(detailed.message).toContain('private-detail at <root>/config.ts');
 });
+
+it('redacts object keys containing project or home paths', () => {
+  const manifest = makeManifest({
+    root: ROOT,
+    result: {
+      ...makeManifest().result!,
+      baselineFailures: {
+        [`${ROOT}/a.test.ts`]: ['boom'],
+        [`${HOME}/b.test.ts`]: ['kaput'],
+      },
+    },
+  });
+  const safeManifest = sanitizeManifest(manifest, { root: ROOT, home: HOME, includeErrors: false });
+  expect(safeManifest.result?.baselineFailures).toEqual({
+    '<root>/a.test.ts': ['boom'],
+    '~/b.test.ts': ['kaput'],
+  });
+  expect(JSON.stringify(safeManifest)).not.toContain(ROOT);
+  expect(JSON.stringify(safeManifest)).not.toContain(HOME);
+
+  const journal = makeJournal();
+  journal[0]!.failures = {
+    [`${ROOT}/a.test.ts`]: ['boom'],
+    [`${HOME}/b.test.ts`]: ['kaput'],
+  };
+  const safeJournal = sanitizeJournal(journal, { root: ROOT, home: HOME, includeErrors: false });
+  expect(safeJournal[0]?.failures).toEqual({
+    '<root>/a.test.ts': ['boom'],
+    '~/b.test.ts': ['kaput'],
+  });
+  expect(JSON.stringify(safeJournal)).not.toContain(ROOT);
+  expect(JSON.stringify(safeJournal)).not.toContain(HOME);
+});

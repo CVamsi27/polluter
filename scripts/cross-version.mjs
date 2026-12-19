@@ -30,6 +30,7 @@ const cases = [
   { fixture: 'env', sequence: ['01-set-env.test.ts', 'zz-victim.test.ts'] },
   { fixture: 'fs', sequence: ['01-write.test.ts', 'zz-victim.test.ts'] },
   { fixture: 'reverse', args: ['--discover', '--seeds', '40'], sequence: ['zz-polluter.test.ts', 'aa-victim.test.ts'] },
+  { fixture: 'isolated-globals', args: ['--no-isolate'], sequence: ['01-polluter.test.ts', 'zz-victim.test.ts'] },
 ];
 
 let failures = 0;
@@ -94,6 +95,25 @@ for (const version of targets) {
       failures++;
       console.log(ordinary.stdout);
       console.log(ordinary.stderr);
+    }
+
+    // Early import failure must not be reported as an order mismatch.
+    const importErrRoot = makeWorkspace('import-error');
+    const importErr = spawnSync(process.execPath, [cli, 'investigate', '--root', importErrRoot, '--confirm', '1'], {
+      encoding: 'utf8',
+      timeout: 180_000,
+      cwd: projectRoot,
+    });
+    const importErrManifest = readManifest(importErrRoot);
+    const importErrOk =
+      importErr.status === 0 &&
+      importErrManifest.status === 'ordinary-failure' &&
+      !String(importErrManifest.message ?? '').includes('did not honour');
+    console.log(`  ${importErrOk ? 'PASS' : 'FAIL'}  import-error: → ${importErrManifest.status}`);
+    if (!importErrOk) {
+      failures++;
+      console.log(importErr.stdout);
+      console.log(importErr.stderr);
     }
 
     // Replay + verify the globals capsule on this Vitest version.

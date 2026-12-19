@@ -66,6 +66,12 @@ npx polluter investigate --order ci-order.txt
 # Limit the baseline and every seeded order to two directories.
 npx polluter investigate --include packages/core --include packages/parser --discover
 
+# Test canonical vs reverse canonical order directly (fast pair-inversion check).
+npx polluter investigate --reverse
+
+# Exclude slow or browser-only directories, or emit JSON for automation.
+npx polluter investigate --exclude test/e2e --reverse --json
+
 # 2. Re-run the minimal sequence, check the environment and re-verify it,
 #    and export a sanitised copy to share.
 npx polluter replay .polluter/latest
@@ -96,10 +102,13 @@ id, a capsule directory, or `.polluter/latest`.
 | `--config <file>` | Vitest discovery | Vitest config file. |
 | `--project <name>` | all projects | Restrict to a Vitest project; repeatable or comma-separated. |
 | `--include <path>` | all files | Select a literal file or directory under the project root. Repeat to combine selections. Each path must match. |
+| `--exclude <path>` | none | Exclude a literal file or directory from the selected suite. Repeat to combine exclusions. Each path must match. |
+| `--no-isolate` | off | Override Vitest file isolation to `false` (recorded in the capsule and fingerprint). Use only to check shared-worker readiness; findings may not reproduce under the project default config. |
+| `--reverse` | off | Investigate the reverse canonical file order (cannot be combined with `--seed`, `--order`, or `--discover`). |
 | `--discover` | off | Search seeded orders directly instead of trying baseline failures first. |
-| `--seeds <n>` / `--start-seed <n>` | `25` / `1` | Number and first value of seeds tried by discovery. |
-| `--seed <n>` | — | Investigate this exact seeded order (cannot be combined with `--order` or `--discover`). |
-| `--order <file>` | — | Investigate this exact order file (cannot be combined with `--seed` or `--discover`). |
+| `--seeds <n>` / `--start-seed <n>` | `25` / `1` | Number and first value of unique seeded orders tried by discovery. |
+| `--seed <n>` | — | Investigate this exact seeded order (cannot be combined with `--order`, `--reverse`, or `--discover`). |
+| `--order <file>` | — | Investigate this exact order file (cannot be combined with `--seed`, `--reverse`, or `--discover`). |
 | `--victim <file>` | auto | Only consider this failing test file. |
 | `--test <name>` | all failing tests in victim | Narrow the target failure to a test name (exact or a `Suite > test` suffix); repeatable. |
 | `--confirm <n>` | `3` | Repetitions for victim validation and final verification. |
@@ -108,7 +117,8 @@ id, a capsule directory, or `.polluter/latest`.
 | `--max-time <seconds>` | none | Wall-time budget for this invocation. |
 | `--max-candidates <n>` | `8` | Maximum failing files validated as victim candidates. |
 | `--timeout <seconds>` | `60` | Timeout per test run; the child process group is killed. |
-| `--resume <capsule>` | — | Continue a `running`, `interrupted`, `budget-exhausted`, or `error` investigation from its journal. May only be combined with `--root`, `--max-runs`, `--max-time`, and `--timeout`. |
+| `--json` | off | Write a single JSON summary to stdout and send progress logs to stderr. Also supported by `replay`, `verify`, and `export`. |
+| `--resume <capsule>` | — | Continue a `running`, `interrupted`, `budget-exhausted`, or `error` investigation from its journal. May only be combined with `--root`, `--max-runs`, `--max-time`, `--timeout`, and `--json`. |
 
 `investigate` exit codes: `0` when a diagnosis completes (for example
 `minimized`, `ordinary-failure`, `no-failure-found`, `unstable`,

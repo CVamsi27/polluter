@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -140,6 +141,122 @@ describe('real Vitest fixtures', () => {
   );
 
   it(
+    'reduces reverse-order pollution directly with --reverse',
+    () => {
+      const ws = workspace('reverse');
+      const result = runCli(['investigate', '--root', ws.root, '--reverse', '--confirm', '2']);
+      expectCli(result, 0);
+      const manifest = readLatest(ws.root);
+      expectMinimized(manifest, ['zz-polluter.test.ts', 'aa-victim.test.ts']);
+      expect(manifest.options.order).toEqual({ source: 'reverse' });
+      expect(manifest.result?.orderSource).toBe('reverse');
+    },
+    120_000,
+  );
+
+  it(
+    'reports no-failure-found with isolate: true and minimizes with --no-isolate',
+    () => {
+      const ws = workspace('isolated-globals');
+      const isolated = runCli(['investigate', '--root', ws.root, '--confirm', '2']);
+      expectCli(isolated, 0);
+      const isolatedManifest = readLatest(ws.root);
+      expect(isolatedManifest.status).toBe('no-failure-found');
+      expect(isolatedManifest.options.isolate).toBeUndefined();
+      expect(isolated.stdout).toContain('--no-isolate');
+
+      const shared = runCli(['investigate', '--root', ws.root, '--no-isolate', '--confirm', '2']);
+      expectCli(shared, 0);
+      const manifest = readLatest(ws.root);
+      expectMinimized(manifest, ['01-polluter.test.ts', 'zz-victim.test.ts']);
+      expect(manifest.options.isolate).toBe(false);
+      expect(manifest.fingerprint.isolateOverride).toBe(false);
+      expect(manifest.warnings.some((w) => w.includes('--no-isolate'))).toBe(true);
+
+      const replay = runCli(['replay', '--root', ws.root, 'latest', '--times', '1']);
+      expectCli(replay, 0);
+      const verify = runCli(['verify', '--root', ws.root, 'latest', '--confirm', '1']);
+      expectCli(verify, 0);
+    },
+    180_000,
+  );
+
+  it(
+    'handles early import errors without reporting an order mismatch',
+    () => {
+      const ws = workspace('import-error');
+      const result = runCli(['investigate', '--root', ws.root, '--confirm', '1']);
+      expectCli(result, 0);
+      const manifest = readLatest(ws.root);
+      expect(manifest.status).toBe('ordinary-failure');
+      expect(manifest.message).not.toContain('did not honour');
+    },
+    120_000,
+  );
+
+  it(
+    'surfaces globalSetup startup errors instead of an order mismatch',
+    () => {
+      const ws = workspace('global-setup-error');
+      const result = runCli(['investigate', '--root', ws.root]);
+      expectCli(result, 1);
+      const manifest = readLatest(ws.root);
+      expect(manifest.status).toBe('error');
+      expect(manifest.message).toContain('GLOBAL_SETUP_BOOM');
+      expect(manifest.message).not.toContain('sequencer produced');
+    },
+    120_000,
+  );
+
+  it(
+    'rejects mixed-isolation multi-project runs and succeeds with --project',
+    () => {
+      const ws = workspace('multi-project');
+      const blocked = runCli(['investigate', '--root', ws.root, '--confirm', '1']);
+      expectCli(blocked, 1);
+      expect(blocked.stderr).toContain('--project shared');
+
+      const scoped = runCli(['investigate', '--root', ws.root, '--project', 'shared', '--confirm', '2']);
+      expectCli(scoped, 0);
+      const manifest = readLatest(ws.root);
+      expectMinimized(manifest, ['shared/01-polluter.test.ts', 'shared/zz-victim.test.ts']);
+    },
+    120_000,
+  );
+
+  it(
+    'canonicalizes symlinked project roots and allows verifying from the real path',
+    () => {
+      const ws = workspace('globals');
+      const linkParent = mkdtempSync(path.join(os.tmpdir(), 'polluter-sym-'));
+      cleanups.push(() => rmSync(linkParent, { recursive: true, force: true }));
+      const linkPath = path.join(linkParent, 'project-link');
+      symlinkSync(ws.root, linkPath, 'dir');
+
+      const result = runCli([
+        'investigate',
+        '--root',
+        linkPath,
+        '--include',
+        '01-polluter.test.ts',
+        '--include',
+        'zz-victim.test.ts',
+        '--confirm',
+        '1',
+      ]);
+      expectCli(result, 0);
+      const manifest = readLatest(ws.root);
+      expectMinimized(manifest, ['01-polluter.test.ts', 'zz-victim.test.ts']);
+      expect(manifest.root).toBe(realpathSync(ws.root));
+      expect(manifest.sequence?.every((f) => !f.includes('..'))).toBe(true);
+
+      const verify = runCli(['verify', '--root', realpathSync(ws.root), 'latest', '--confirm', '1']);
+      expectCli(verify, 0);
+    },
+    120_000,
+  );
+
+  it(
     'fails cleanly for a --victim file that is not in the suite',
     () => {
       const ws = workspace('globals');
@@ -194,6 +311,14 @@ describe('CLI validation and entry points', () => {
     const badResume = runCli(['investigate', '--resume', 'abc', '--confirm', '2']);
     expectCli(badResume, 2);
     expect(badResume.stderr).toContain('--confirm cannot be used with --resume.');
+
+    const reverseAndSeed = runCli(['investigate', '--reverse', '--seed', '1']);
+    expectCli(reverseAndSeed, 2);
+    expect(reverseAndSeed.stderr).toContain('Use only one of');
+
+    const badResumeIsolate = runCli(['investigate', '--resume', 'abc', '--no-isolate']);
+    expectCli(badResumeIsolate, 2);
+    expect(badResumeIsolate.stderr).toContain('--no-isolate cannot be used with --resume.');
   });
 
   it('reports missing investigations as runtime errors', () => {

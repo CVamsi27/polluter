@@ -6,6 +6,8 @@ export interface DriverBaseRequest {
   config?: string;
   /** Vitest project names to include. */
   project?: string[];
+  /** Override file isolation when set to false. */
+  isolate?: boolean;
   resultPath: string;
 }
 
@@ -34,6 +36,7 @@ export interface DriverProjectInfo {
   name: string;
   isolate?: boolean;
   pool?: string;
+  groupOrder?: number;
 }
 
 export type ListResult =

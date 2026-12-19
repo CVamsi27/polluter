@@ -25,6 +25,8 @@ export interface Manifest {
     config?: string;
     project?: string[];
     include?: string[];
+    exclude?: string[];
+    isolate?: false;
     confirm: number;
     probeRuns: number;
     maxRuns: number;
@@ -32,7 +34,7 @@ export interface Manifest {
     timeoutMs: number;
     victim?: string;
     testNames?: string[];
-    order?: { source: 'explicit'; file?: string } | { source: 'seed'; seed: number };
+    order?: { source: 'explicit'; file?: string } | { source: 'seed'; seed: number } | { source: 'reverse' };
     discover: boolean;
     discoverSeeds: number;
     discoverStartSeed: number;
@@ -41,7 +43,7 @@ export interface Manifest {
   suite: {
     vitestVersion: string;
     configFile?: string;
-    projects: { name: string; isolate?: boolean; pool?: string }[];
+    projects: { name: string; isolate?: boolean; pool?: string; groupOrder?: number }[];
     fileCount: number;
   };
   result?: Omit<InvestigationResult, 'outcome' | 'message' | 'candidates'> & { candidates: CandidateResult[] };

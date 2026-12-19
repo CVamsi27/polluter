@@ -309,3 +309,50 @@ it('preserves the selected files through resume and verification', () => {
   expect(manifest.result?.order).toEqual(['01-polluter.test.ts', 'zz-victim.test.ts']);
   expectCli(runCli(['verify', '--root', ws.root, 'latest']), 0);
 }, 60000);
+
+it('preserves --exclude through resume and verification', () => {
+  const ws = workspace('globals');
+  const run = (...args: string[]) => runCli(['investigate', '--root', ws.root, ...args]);
+  expectCli(run('--exclude', '02-noise.test.ts', '--exclude', '03-noise.test.ts', '--confirm', '1', '--max-runs', '1'), 1);
+  expect(readLatest(ws.root).suite.fileCount).toBe(2);
+  expect(readLatest(ws.root).options.exclude).toEqual(['02-noise.test.ts', '03-noise.test.ts']);
+  expectCli(run('--resume', 'latest', '--max-runs', '30'), 0);
+  const manifest = readLatest(ws.root);
+  expectMinimized(manifest, ['01-polluter.test.ts', 'zz-victim.test.ts']);
+  expect(manifest.result?.order).toEqual(['01-polluter.test.ts', 'zz-victim.test.ts']);
+  expectCli(runCli(['verify', '--root', ws.root, 'latest']), 0);
+}, 60000);
+
+it('emits valid JSON on stdout for investigate, replay, verify, and export with --json', () => {
+  const ws = workspace('globals');
+  const inv = runCli(['investigate', '--root', ws.root, '--confirm', '1', '--json']);
+  expectCli(inv, 0);
+  const invJson = JSON.parse(inv.stdout) as { id: string; status: string; sequence: string[]; victim: string };
+  expect(invJson.status).toBe('minimized');
+  expect(invJson.sequence).toEqual(['01-polluter.test.ts', 'zz-victim.test.ts']);
+  expect(invJson.victim).toBe('zz-victim.test.ts');
+  expect(inv.stderr).toContain('Listing Vitest test files');
+
+  const rep = runCli(['replay', '--root', ws.root, 'latest', '--times', '1', '--json']);
+  expectCli(rep, 0);
+  const repJson = JSON.parse(rep.stdout) as { id: string; reproduced: boolean; verdicts: string[]; combined: string };
+  expect(repJson.id).toBe(invJson.id);
+  expect(repJson.reproduced).toBe(true);
+  expect(repJson.verdicts).toEqual(['expected-failure']);
+  expect(repJson.combined).toBe('expected-failure');
+
+  const ver = runCli(['verify', '--root', ws.root, 'latest', '--confirm', '1', '--json']);
+  expectCli(ver, 0);
+  const verJson = JSON.parse(ver.stdout) as { id: string; verified: boolean; compatible: boolean; checks: unknown[] };
+  expect(verJson.id).toBe(invJson.id);
+  expect(verJson.verified).toBe(true);
+  expect(verJson.compatible).toBe(true);
+  expect(verJson.checks.length).toBe(3);
+
+  const exp = runCli(['export', '--root', ws.root, 'latest', '--json']);
+  expectCli(exp, 0);
+  const expJson = JSON.parse(exp.stdout) as { id: string; outDir: string; includeErrors: boolean; redactions: string[] };
+  expect(expJson.id).toBe(invJson.id);
+  expect(expJson.includeErrors).toBe(false);
+  expect(expJson.redactions.length).toBeGreaterThan(0);
+}, 120000);

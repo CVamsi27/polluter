@@ -28,7 +28,7 @@ function redactValue<T>(value: T, redact: (s: string) => string): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactValue(item, redact);
+      out[redact(key)] = redactValue(item, redact);
     }
     return out as T;
   }

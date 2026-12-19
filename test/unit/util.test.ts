@@ -74,3 +74,12 @@ it('selects whole directory components once and rejects unmatched selectors', ()
   expect(selectFiles(files, ['lib', 'lib/sub'])).toEqual(['lib/a.test.ts', 'lib/sub/c.test.ts']);
   expect(() => selectFiles(files, ['lib', 'missing'])).toThrow(UsageError);
 });
+
+it('excludes literal files and directories and validates combined selections', () => {
+  const files = ['lib/a.test.ts', 'lib/sub/b.test.ts', 'e2e/c.test.ts', 'e2e-extra/d.test.ts'];
+  expect(selectFiles(files, [], ['e2e'])).toEqual(['lib/a.test.ts', 'lib/sub/b.test.ts', 'e2e-extra/d.test.ts']);
+  expect(selectFiles(files, ['lib'], ['lib/sub'])).toEqual(['lib/a.test.ts']);
+  expect(() => selectFiles(files, ['lib'], ['e2e'])).toThrow(/No Vitest files matched --exclude e2e/);
+  expect(() => selectFiles(files, [], ['missing'])).toThrow(UsageError);
+  expect(() => selectFiles(['a.test.ts'], [], ['a.test.ts'])).toThrow(/All Vitest test files were excluded/);
+});

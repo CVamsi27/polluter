@@ -50,12 +50,26 @@ async function create(vitestNode: any, version: string, options: Record<string, 
   return vitest;
 }
 
-function projectInfo(vitest: any): { name: string; isolate?: boolean; pool?: string }[] {
+function resolveProjectIsolate(config: any): boolean | undefined {
+  if (typeof config?.isolate === 'boolean') return config.isolate;
+  const poolOptions = config?.poolOptions;
+  if (!poolOptions || typeof poolOptions !== 'object') return undefined;
+  const candidates = [config?.pool, 'forks', 'threads'];
+  for (const pool of candidates) {
+    if (typeof pool === 'string' && typeof poolOptions[pool]?.isolate === 'boolean') {
+      return poolOptions[pool].isolate;
+    }
+  }
+  return undefined;
+}
+
+function projectInfo(vitest: any): { name: string; isolate?: boolean; pool?: string; groupOrder?: number }[] {
   const projects: any[] = Array.isArray(vitest.projects) ? vitest.projects : [];
   return projects.map((p) => ({
     name: String(p.name ?? ''),
-    isolate: typeof p.config?.isolate === 'boolean' ? p.config.isolate : undefined,
+    isolate: resolveProjectIsolate(p.config),
     pool: typeof p.config?.pool === 'string' ? p.config.pool : undefined,
+    groupOrder: typeof p.config?.sequence?.groupOrder === 'number' ? p.config.sequence.groupOrder : 0,
   }));
 }
 
@@ -69,6 +83,7 @@ function baseOptions(request: DriverRequest): Record<string, unknown> {
   };
   if (request.config) options.config = request.config;
   if (request.project && request.project.length > 0) options.project = request.project;
+  if (request.isolate === false) options.isolate = false;
   return options;
 }
 
@@ -117,15 +132,27 @@ async function run(request: DriverRequest & { mode: 'run' }): Promise<RunResult>
       }
     }
 
+    const seen = new Set<string>();
+    const record = (testModule: any) => {
+      const id = String(testModule?.moduleId ?? '');
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        actualOrder.push(id);
+      }
+    };
     const recorder = {
-      onTestModuleStart(testModule: any) {
-        actualOrder.push(String(testModule.moduleId));
+      onTestModuleStart: record,
+      onTestModuleEnd: record,
+      // Vitest 3.2 emits neither start nor end for modules that fail during import.
+      onTestModuleCollected(testModule: any) {
+        if (testModule?.state?.() === 'failed') record(testModule);
       },
     };
 
     const vitest = await create(vitestNode, version, {
       ...baseOptions(request),
       fileParallelism: false,
+      maxWorkers: 1,
       retry: 0,
       bail: 0,
       cache: false,

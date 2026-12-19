@@ -1,5 +1,5 @@
 import { ddmin } from './ddmin.js';
-import { canonicalOrder, seededOrder } from './order.js';
+import { canonicalOrder, reverseOrder, seededOrder } from './order.js';
 import type { Outcome, RunObservation, SequenceRunner, Verdict } from './types.js';
 import { classify, combine, failuresByFile, runProblem } from './verdict.js';
 
@@ -50,7 +50,7 @@ export interface ExperimentStore {
 export interface InvestigateOptions {
   /** All test files (project-relative). */
   files: string[];
-  order?: { source: 'explicit'; files: string[] } | { source: 'seed'; seed: number };
+  order?: { source: 'explicit'; files: string[] } | { source: 'seed'; seed: number } | { source: 'reverse' };
   /** Skip the canonical order and search seeded orders directly. */
   discover?: boolean;
   discoverSeeds: number;
@@ -73,7 +73,7 @@ export interface CandidateResult {
 export interface InvestigationResult {
   outcome: Outcome;
   message: string;
-  orderSource?: 'baseline' | 'explicit' | 'seed' | 'discover';
+  orderSource?: 'baseline' | 'explicit' | 'seed' | 'reverse' | 'discover';
   seed?: number;
   order?: string[];
   baselineFailures?: Record<string, string[]>;
@@ -111,6 +111,8 @@ export class Investigation {
   private readonly now: () => number;
   private partial: string[] | undefined;
   private readonly candidates: CandidateResult[] = [];
+  private readonly rejectedOrdinary = new Set<string>();
+  private readonly rejectedUnstable = new Set<string>();
   private state: Partial<InvestigationResult> = {};
 
   constructor(
@@ -175,13 +177,24 @@ export class Investigation {
     let failures: Record<string, string[]>;
     let chosen: Awaited<ReturnType<Investigation['chooseVictim']>> | undefined;
     if (o.order) {
-      order = o.order.source === 'seed' ? seededOrder(files, o.order.seed) : o.order.files;
+      order =
+        o.order.source === 'seed'
+          ? seededOrder(files, o.order.seed)
+          : o.order.source === 'reverse'
+            ? reverseOrder(files)
+            : o.order.files;
       const unknown = order.filter((f) => !files.includes(f));
       if (unknown.length > 0) return this.finish('error', `Order contains files that are not in the suite: ${unknown.join(', ')}`);
       if (new Set(order).size !== order.length) return this.finish('error', 'Order contains duplicate files.');
       this.state.orderSource = o.order.source;
       if (o.order.source === 'seed') this.state.seed = o.order.seed;
-      this.log(`Order: ${o.order.source === 'seed' ? `seed ${o.order.seed}` : 'explicit order'} (${order.length} files)…`);
+      const label =
+        o.order.source === 'seed'
+          ? `seed ${o.order.seed}`
+          : o.order.source === 'reverse'
+            ? 'reverse canonical order'
+            : 'explicit order';
+      this.log(`Order: ${label} (${order.length} files)…`);
       const run = await this.suite('order', order, o.order.source === 'seed' ? o.order.seed : undefined);
       if (!run.ok) return this.finish('error', `Order run failed: ${run.message}`);
       failures = run.failures;
@@ -200,17 +213,7 @@ export class Investigation {
         }
       }
       if (!chosen) {
-        const found = await this.discover(files, baselineFailing);
-        if (!found) {
-          if (baselineAttempt) return baselineAttempt;
-          return this.finish(
-            'no-failure-found',
-            `No order-dependent failure found in ${o.discoverSeeds} seeded order(s). Try --seeds <n>, --order <file>, or --seed <n>.`,
-          );
-        }
-        ({ order, failures } = found);
-        this.state.order = order;
-        chosen = await this.chooseVictim(order, failures, baselineFailing);
+        chosen = await this.discoverAndChoose(files, baselineFailing, baselineAttempt);
       }
     }
     if ('outcome' in chosen) return chosen;
@@ -279,33 +282,61 @@ export class Investigation {
     return this.options.victim ? files.includes(this.options.victim) : files.length > 0;
   }
 
-  private async discover(
+  private async discoverAndChoose(
     files: string[],
     baselineFailing: Set<string>,
-  ): Promise<{ order: string[]; failures: Record<string, string[]> } | undefined> {
+    initialFallback: InvestigationResult | undefined,
+  ): Promise<{ victim: string; target: string[]; prefix: string[] } | InvestigationResult> {
     const o = this.options;
     // Without --discover the baseline was already tried; only look for
     // failures that are new relative to it. With --discover, baseline
     // failures are eligible too (deprioritised when choosing a victim).
     const excludeBaseline = !o.discover;
-    for (let i = 0; i < o.discoverSeeds; i++) {
-      const seed = o.discoverStartSeed + i;
+    const seenOrders = new Set<string>();
+    if (!o.discover || baselineFailing.size === 0) {
+      seenOrders.add(canonicalOrder(files).join('\n'));
+    }
+    const maxUnique =
+      files.length <= 1 ? 1 : files.length === 2 ? 2 : files.length === 3 ? 6 : files.length === 4 ? 24 : Number.POSITIVE_INFINITY;
+    const maxSeed = o.discoverStartSeed + Math.max(o.discoverSeeds * 10, 100);
+    let triedUnique = 0;
+    let fallback = initialFallback;
+
+    for (let seed = o.discoverStartSeed; seed < maxSeed && triedUnique < o.discoverSeeds && seenOrders.size < maxUnique; seed++) {
       const order = seededOrder(files, seed);
-      this.log(`Discover: seed ${seed} (${i + 1}/${o.discoverSeeds})…`);
+      const signature = order.join('\n');
+      if (seenOrders.has(signature)) continue;
+      seenOrders.add(signature);
+      triedUnique++;
+
+      this.log(`Discover: seed ${seed} (${triedUnique}/${o.discoverSeeds})…`);
       const run = await this.suite('discover', order, seed);
       if (!run.ok) throw new RunFailed(`Discovery seed ${seed} failed: ${run.message}`);
+
       const failing = Object.keys(run.failures);
       const eligible = (excludeBaseline ? failing.filter((f) => !baselineFailing.has(f)) : failing).filter(
-        (f) => !o.victim || f === o.victim,
+        (f) => (!o.victim || f === o.victim) && !this.rejectedOrdinary.has(f) && !this.rejectedUnstable.has(f),
       );
-      if (eligible.length > 0) {
+      if (eligible.length === 0) continue;
+
+      this.log(`  seed ${seed} fails: ${eligible.join(', ')}`);
+      const attempt = await this.chooseVictim(order, run.failures, baselineFailing);
+      if (!('outcome' in attempt)) {
         this.state.orderSource = 'discover';
         this.state.seed = seed;
-        this.log(`  seed ${seed} fails: ${eligible.join(', ')}`);
-        return { order, failures: run.failures };
+        this.state.order = order;
+        return attempt;
+      }
+      if (!fallback || fallbackRank(attempt.outcome) > fallbackRank(fallback.outcome)) {
+        fallback = attempt;
       }
     }
-    return undefined;
+
+    if (fallback) return fallback;
+    return this.finish(
+      'no-failure-found',
+      `No order-dependent failure found in ${triedUnique} unique seeded order(s). Try --seeds <n>, --order <file>, --reverse, or --seed <n>.`,
+    );
   }
 
   private async chooseVictim(
@@ -320,11 +351,26 @@ export class Investigation {
       if (!failures[o.victim]) {
         return this.finish('not-reproduced', `${o.victim} did not fail in the investigated order.`);
       }
+      if (this.rejectedUnstable.has(o.victim)) {
+        return this.finish('unstable', `${o.victim} was already found unstable when run alone.`);
+      }
+      if (this.rejectedOrdinary.has(o.victim)) {
+        return this.finish('ordinary-failure', `${o.victim} already failed when run alone.`);
+      }
       candidates = [o.victim];
     } else {
-      candidates = [...failing.filter((f) => !deprioritise.has(f)), ...failing.filter((f) => deprioritise.has(f))];
+      const fresh = failing.filter((f) => !this.rejectedOrdinary.has(f) && !this.rejectedUnstable.has(f));
+      candidates = [...fresh.filter((f) => !deprioritise.has(f)), ...fresh.filter((f) => deprioritise.has(f))];
     }
-    if (candidates.length === 0) return this.finish('no-failure-found', 'No test file failed in the investigated order.');
+    if (candidates.length === 0) {
+      if (failing.some((f) => this.rejectedUnstable.has(f))) {
+        return this.finish('unstable', 'Failing files did not behave consistently when re-run; they look intrinsically flaky rather than order dependent.');
+      }
+      if (failing.some((f) => this.rejectedOrdinary.has(f))) {
+        return this.finish('ordinary-failure', 'Every failing file already failed when run alone; these are ordinary failures, not order-dependent ones.');
+      }
+      return this.finish('no-failure-found', 'No test file failed in the investigated order.');
+    }
 
     for (const victim of candidates.slice(0, o.maxCandidates)) {
       let target = failures[victim] ?? [];
@@ -343,10 +389,12 @@ export class Investigation {
       this.log(`Victim candidate ${victim}: checking it passes alone ×${o.confirm}…`);
       const alone = await this.victimExperiment('victim-alone', [], victim, target, o.confirm);
       if (alone === 'expected-failure' || alone === 'unexpected-failure') {
+        this.rejectedOrdinary.add(victim);
         this.candidates.push({ file: victim, result: 'ordinary-failure', detail: 'Fails when run alone.' });
         continue;
       }
       if (alone !== 'pass') {
+        this.rejectedUnstable.add(victim);
         this.candidates.push({ file: victim, result: 'unstable', detail: `Alone: ${alone}.` });
         continue;
       }
@@ -506,6 +554,13 @@ function toRunRecord(observation: RunObservation, extra: Partial<RunRecord>): Ru
   if (observation.kind === 'completed') base.unhandledErrors = observation.unhandledErrors.length;
   else base.message = observation.message;
   return { ...base, ...stripUndefined(extra), message: extra.message ?? base.message };
+}
+
+function fallbackRank(outcome: Outcome): number {
+  if (outcome === 'unstable') return 3;
+  if (outcome === 'not-reproduced') return 2;
+  if (outcome === 'ordinary-failure') return 1;
+  return 0;
 }
 
 function stripUndefined<T extends object>(value: T): Partial<T> {

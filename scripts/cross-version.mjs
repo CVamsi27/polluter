@@ -43,7 +43,10 @@ for (const version of targets) {
   );
   console.log(`\n=== Vitest ${version} ===`);
   try {
-    run('npm', ['install', '--no-audit', '--no-fund', '--silent', '--prefix', installDir], installDir, 300_000);
+    // Needs npm 11+ (Node 24+): npm 10.9 crashes in arborist while resolving
+    // Vitest 4.x peer graphs ("Cannot read properties of null (reading
+    // 'edgesOut')"). Registry hiccups are transient, so retry before failing.
+    runWithRetries('npm', ['install', '--no-audit', '--no-fund', '--prefix', installDir], installDir, 300_000, 3);
     const installed = JSON.parse(readFileSync(path.join(installDir, 'node_modules', 'vitest', 'package.json'), 'utf8'));
     console.log(`installed vitest ${installed.version}`);
     const nodeModules = path.join(installDir, 'node_modules');
@@ -131,6 +134,22 @@ function readManifest(root) {
   } catch {
     return {};
   }
+}
+
+function runWithRetries(command, args, cwd, timeout = 180_000, attempts = 3) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      run(command, args, cwd, timeout);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts) break;
+      console.log(`  attempt ${attempt}/${attempts} failed; retrying in ${attempt * 2}s…`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 2_000);
+    }
+  }
+  throw lastError;
 }
 
 function run(command, args, cwd, timeout = 180_000) {

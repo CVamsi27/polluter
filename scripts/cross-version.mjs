@@ -43,18 +43,10 @@ for (const version of targets) {
   );
   console.log(`\n=== Vitest ${version} ===`);
   try {
-    // --legacy-peer-deps avoids an arborist crash in npm 10.9 (shipped with
-    // Node 22) while resolving Vitest 4.x's optional peer graph:
-    // "Cannot read properties of null (reading 'edgesOut')". The optional peers
-    // are browser/UI integrations the gate does not use.
-    // Registry hiccups are transient; retry the install before failing the gate.
-    runWithRetries(
-      'npm',
-      ['install', '--no-audit', '--no-fund', '--legacy-peer-deps', '--prefix', installDir],
-      installDir,
-      300_000,
-      3,
-    );
+    // Needs npm 11+ (Node 24+): npm 10.9 crashes in arborist while resolving
+    // Vitest 4.x peer graphs ("Cannot read properties of null (reading
+    // 'edgesOut')"). Registry hiccups are transient, so retry before failing.
+    runWithRetries('npm', ['install', '--no-audit', '--no-fund', '--prefix', installDir], installDir, 300_000, 3);
     const installed = JSON.parse(readFileSync(path.join(installDir, 'node_modules', 'vitest', 'package.json'), 'utf8'));
     console.log(`installed vitest ${installed.version}`);
     const nodeModules = path.join(installDir, 'node_modules');

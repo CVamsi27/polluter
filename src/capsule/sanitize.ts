@@ -51,8 +51,10 @@ export function sanitizeManifest(manifest: Manifest, o: SanitizeOptions): Manife
   const copy = redactValue(JSON.parse(JSON.stringify(manifest)) as Manifest, redact);
   copy.root = '<root>';
   copy.redactions = redactionList(o);
-  // Error text is only carried in journal runs; the manifest summary and
-  // candidate details are still useful evidence and are kept path-redacted.
+  // Operational failures can copy arbitrary runner output into the summary.
+  if (copy.status === 'error' && !o.includeErrors) {
+    copy.message = 'Investigation failed. Error details were removed from this export.';
+  }
   return copy;
 }
 

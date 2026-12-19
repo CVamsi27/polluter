@@ -156,3 +156,12 @@ describe('sanitizeJournal', () => {
     expect(JSON.stringify(journal)).toBe(before);
   });
 });
+
+it('omits operational error text from exported summaries unless explicitly requested', () => {
+  const manifest = makeManifest({ status: 'error', message: `Discovery seed 7 failed: private-detail at ${ROOT}/config.ts` });
+  const safe = sanitizeManifest(manifest, { root: ROOT, includeErrors: false });
+  expect(safe.status).toBe('error');
+  expect(JSON.stringify(safe)).not.toContain('private-detail');
+  const detailed = sanitizeManifest(manifest, { root: ROOT, includeErrors: true });
+  expect(detailed.message).toContain('private-detail at <root>/config.ts');
+});

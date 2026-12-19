@@ -51,7 +51,7 @@ kept so they can be split when a second runner adapter exists.
   the requested order. Missing, repeated or reordered starts, unhandled errors
   and timeouts stop the investigation with `error`. Resume retries those
   experiments while retaining their journal entries.
-- Repeatable `--include` selects literal files and directory subtrees from
+* Repeatable `--include` selects literal files and directory subtrees from
   Vitest discovery before the baseline, ordering and fingerprinting. Resume,
   replay and verification reuse the recorded selectors.
 * Probes have a timeout; the whole process group is killed on timeout/cancel.

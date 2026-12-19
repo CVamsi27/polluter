@@ -168,7 +168,7 @@ always produces a sanitised copy:
 
 - every string in the manifest and journal has absolute project-root paths
   replaced with `<root>` and home-directory paths with `~`;
-- error messages and victim errors are removed unless `--include-errors` is
+- runner error summaries, journal messages and victim errors are removed unless `--include-errors` is
   given (then they are kept path-redacted);
 - raw runner logs are never included, and the exported report has no log links;
 - the manifest’s `redactions` list records exactly what was done.

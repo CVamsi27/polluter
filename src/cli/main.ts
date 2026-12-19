@@ -21,7 +21,7 @@ import {
 import type { Outcome, Verdict } from '../core/types.js';
 import { classify, combine } from '../core/verdict.js';
 import { renderReport } from '../report/html.js';
-import { VitestRunner } from '../runner-vitest/adapter.js';
+import { VitestRunner, type SuiteInfo } from '../runner-vitest/adapter.js';
 import { getValue, getValues, parseArgs, type CommandSpec, type ParsedArgs } from './args.js';
 import {
   UsageError,
@@ -55,6 +55,7 @@ verifies that the minimised sequence reproduces and every polluter is required.
 
 Order:
   --discover               Search seeded orders directly instead of trying the baseline failures first
+  --reverse                Investigate the reverse canonical file order
   --seeds <n>              Number of seeded orders to try when discovering (default 25)
   --start-seed <n>         First seed to try (default 1)
   --seed <n>               Investigate this exact seeded order
@@ -76,15 +77,21 @@ Project:
   --root <dir>             Project root (default: current directory)
   --config <file>          Vitest config file (default: let Vitest discover it)
   --include <path>         Select a test file or directory (literal, repeatable)
+  --exclude <path>         Exclude a test file or directory (literal, repeatable)
   --project <name>         Restrict to a Vitest project (repeatable or comma-separated)
+  --no-isolate             Override Vitest file isolation to false (recorded in capsule)
+
+Output:
+  --json                   Write a JSON summary to stdout and send progress logs to stderr
 
 Resume:
   --resume <capsule>       Continue an interrupted or budget-exhausted investigation from its journal
-                           (may be combined with --root, --max-runs, --max-time, and --timeout)
+                           (may be combined with --root, --max-runs, --max-time, --timeout, and --json)
 
 Supported runner: Vitest 3.2+, 4.x, and 5.x, file-level ordering only.
 Examples:
   polluter investigate --discover
+  polluter investigate --reverse
   polluter investigate --seed 184302
   polluter investigate --order ci-order.txt`;
 
@@ -98,6 +105,7 @@ Options:
   --times <n>        Number of replay runs (default 1)
   --timeout <sec>    Timeout per run (default: the capsule's timeout)
   --root <dir>       Project root (default: current directory)
+  --json             Write a JSON summary to stdout and send warnings to stderr
   --help             Show this help
 
 Exit code is 0 only when every replay run reproduces the recorded target failure.`;
@@ -116,6 +124,7 @@ Options:
   --timeout <sec>    Timeout per run (default: the capsule's timeout)
   --force            Run checks even when the environment fingerprint differs
   --root <dir>       Project root (default: current directory)
+  --json             Write a JSON summary to stdout and send logs to stderr
   --help             Show this help
 
 Exit code is 0 only when the environment is compatible and every check passes.`;
@@ -133,6 +142,7 @@ Options:
   --include-errors   Keep error messages and victim errors, with paths redacted
                      (default: drop them)
   --root <dir>       Project root (default: current directory)
+  --json             Write a JSON summary to stdout and send logs to stderr
   --help             Show this help`;
 
 const HELP_BY_COMMAND: Record<string, string> = {
@@ -148,8 +158,11 @@ const INVESTIGATE_SPEC: CommandSpec = {
     config: 'value',
     project: 'multi',
     include: 'multi',
+    exclude: 'multi',
+    'no-isolate': 'boolean',
     order: 'value',
     seed: 'value',
+    reverse: 'boolean',
     discover: 'boolean',
     seeds: 'value',
     'start-seed': 'value',
@@ -162,20 +175,21 @@ const INVESTIGATE_SPEC: CommandSpec = {
     timeout: 'value',
     'max-candidates': 'value',
     resume: 'value',
+    json: 'boolean',
     help: 'boolean',
   },
 };
 
 const REPLAY_SPEC: CommandSpec = {
-  options: { root: 'value', timeout: 'value', times: 'value', help: 'boolean' },
+  options: { root: 'value', timeout: 'value', times: 'value', json: 'boolean', help: 'boolean' },
 };
 
 const VERIFY_SPEC: CommandSpec = {
-  options: { root: 'value', timeout: 'value', confirm: 'value', force: 'boolean', help: 'boolean' },
+  options: { root: 'value', timeout: 'value', confirm: 'value', force: 'boolean', json: 'boolean', help: 'boolean' },
 };
 
 const EXPORT_SPEC: CommandSpec = {
-  options: { root: 'value', out: 'value', sanitize: 'boolean', 'include-errors': 'boolean', help: 'boolean' },
+  options: { root: 'value', out: 'value', sanitize: 'boolean', 'include-errors': 'boolean', json: 'boolean', help: 'boolean' },
 };
 
 // ---------------------------------------------------------------------------
@@ -228,10 +242,76 @@ function expectPositionals(p: ParsedArgs, max: number): void {
   }
 }
 
+function makeLogger(json: boolean): (message: string) => void {
+  return (message: string) => {
+    if (json) console.error(message);
+    else console.log(message);
+  };
+}
+
+function activeProjectList(suite: SuiteInfo, selectedFiles: string[]) {
+  const counts = new Map<string, number>();
+  for (const file of selectedFiles) {
+    const name = suite.fileProjects[file] ?? '';
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const byName = new Map(suite.projects.map((project) => [project.name, project]));
+  return [...counts.entries()].map(([name, fileCount]) => {
+    const info = byName.get(name);
+    return {
+      name,
+      fileCount,
+      isolate: info?.isolate,
+      pool: info?.pool,
+      groupOrder: info?.groupOrder ?? 0,
+    };
+  });
+}
+
+function checkProjectInterleaving(suite: SuiteInfo, selectedFiles: string[]): void {
+  const active = activeProjectList(suite, selectedFiles);
+  if (active.length <= 1) return;
+  const hasUnisolated = active.some((project) => project.isolate === false);
+  const differsIsolate = new Set(active.map((project) => project.isolate)).size > 1;
+  const differsGroupOrder = new Set(active.map((project) => project.groupOrder)).size > 1;
+  if (!hasUnisolated && !differsIsolate && !differsGroupOrder) return;
+  const lines = active.map(
+    (project) =>
+      `  - ${project.name || '(root)'}: ${project.fileCount} file(s), isolate=${String(project.isolate ?? 'default')}, pool=${String(project.pool ?? 'default')}`,
+  );
+  const unisolated = active.filter((project) => project.isolate === false && project.name);
+  const suggestion =
+    unisolated.length > 0 ? ` Try --project ${unisolated[0]!.name} to investigate the non-isolated project first.` : '';
+  throw new Error(
+    `Selected test files span multiple Vitest projects with incompatible isolation or group ordering; choose one with --project <name>:\n${lines.join('\n')}${suggestion ? `\n${suggestion.trimStart()}` : ''}`,
+  );
+}
+
+function logActiveProjects(
+  suite: SuiteInfo,
+  selectedFiles: string[],
+  noIsolate: boolean,
+  log: (message: string) => void,
+): void {
+  const active = activeProjectList(suite, selectedFiles);
+  if (active.length === 0) return;
+  const summary = active
+    .map(
+      (project) =>
+        `${project.name || '(root)'} (${project.fileCount}, isolate=${String(project.isolate ?? 'default')}, pool=${String(project.pool ?? 'default')})`,
+    )
+    .join(', ');
+  log(`Projects: ${summary}`);
+  if (!noIsolate && active.every((project) => project.isolate === true)) {
+    log('Note: file isolation is enabled in all selected projects; pass --no-isolate to test shared-worker readiness.');
+  }
+}
+
 function makeRunner(options: {
   root: string;
   config?: string;
   project?: string[];
+  isolate?: boolean;
   timeoutMs: number;
   logDir?: string;
 }): VitestRunner {
@@ -239,6 +319,7 @@ function makeRunner(options: {
     root: options.root,
     ...(options.config !== undefined ? { config: options.config } : {}),
     ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.isolate !== undefined ? { isolate: options.isolate } : {}),
     timeoutMs: options.timeoutMs,
     ...(options.logDir !== undefined ? { logDir: options.logDir } : {}),
   });
@@ -329,7 +410,28 @@ function applyResult(manifest: Manifest, result: Awaited<ReturnType<Investigatio
   manifest.stats = statsFromJournal(journal);
 }
 
-function printSummary(manifest: Manifest): void {
+function printSummary(manifest: Manifest, json: boolean): void {
+  if (json) {
+    console.log(
+      JSON.stringify({
+        id: manifest.id,
+        status: manifest.status,
+        message: manifest.message,
+        sequence: manifest.sequence,
+        victim: manifest.result?.victim,
+        target: manifest.result?.target,
+        orderSource: manifest.result?.orderSource,
+        seed: manifest.result?.seed,
+        verification: manifest.result?.verification,
+        stats: manifest.stats,
+        capsuleDir: `.polluter/investigations/${manifest.id}`,
+        reportPath: `.polluter/investigations/${manifest.id}/report.html`,
+        replay: manifest.replay,
+        warnings: manifest.warnings,
+      }),
+    );
+    return;
+  }
   const lines: string[] = [''];
   if (manifest.status === 'minimized' && manifest.sequence) {
     lines.push(`Minimized: ${manifest.sequence.join(' → ')}`);
@@ -351,6 +453,8 @@ function printSummary(manifest: Manifest): void {
 // ---------------------------------------------------------------------------
 
 async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number> {
+  const json = p.flags.has('json');
+  const log = makeLogger(json);
   const root = resolveRoot(p);
   const config = resolveConfig(root, getValue(p, 'config'));
   const project = parseProjectList(p);
@@ -359,12 +463,22 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
   const seedRaw = getValue(p, 'seed');
   const seed = seedRaw !== undefined ? parseIntOption('seed', seedRaw, 0, 0) : undefined;
   const orderRaw = getValue(p, 'order');
-  if (orderRaw !== undefined && seed !== undefined) {
-    throw new UsageError('Use either --order or --seed, not both.');
-  }
+  const reverse = p.flags.has('reverse');
   const discover = p.flags.has('discover');
-  if (discover && (orderRaw !== undefined || seed !== undefined)) {
-    throw new UsageError('--discover cannot be combined with --order or --seed.');
+  const modeFlags = [
+    orderRaw !== undefined ? '--order' : undefined,
+    seed !== undefined ? '--seed' : undefined,
+    reverse ? '--reverse' : undefined,
+    discover ? '--discover' : undefined,
+  ].filter((name): name is string => name !== undefined);
+  if (modeFlags.length > 1) {
+    if (orderRaw !== undefined && seed !== undefined && modeFlags.length === 2) {
+      throw new UsageError('Use either --order or --seed, not both.');
+    }
+    if (discover && (orderRaw !== undefined || seed !== undefined) && !reverse) {
+      throw new UsageError('--discover cannot be combined with --order or --seed.');
+    }
+    throw new UsageError(`Use only one of ${modeFlags.join(', ')}.`);
   }
   let orderFiles: string[] | undefined;
   if (orderRaw !== undefined) {
@@ -373,6 +487,8 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
     if (orderFiles.length === 0) throw new UsageError(`Order file is empty: ${orderRaw}`);
   }
 
+  const noIsolate = p.flags.has('no-isolate');
+  const isolate = noIsolate ? false : undefined;
   const discoverSeeds = parseIntOption('seeds', getValue(p, 'seeds'), 25, 1);
   const discoverStartSeed = parseIntOption('start-seed', getValue(p, 'start-seed'), 1, 0);
   const confirm = parseIntOption('confirm', getValue(p, 'confirm'), 3, 1);
@@ -388,33 +504,51 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
   if (victimRaw !== undefined && victimRaw.trim() === '') throw new UsageError('Option --victim requires a test file.');
   const victim = victimRaw !== undefined ? normaliseTestPath(root, victimRaw) : undefined;
 
-  const include = getValues(p, 'include').map(value => {
+  const include = getValues(p, 'include').map((value) => {
     if (!value.trim()) throw new UsageError('Option --include requires a file or directory.');
     return normaliseTestPath(root, value) || '.';
   });
-  console.log('Listing Vitest test files…');
-  const lister = makeRunner({ root, config, project, timeoutMs });
+  const exclude = getValues(p, 'exclude').map((value) => {
+    if (!value.trim()) throw new UsageError('Option --exclude requires a file or directory.');
+    return normaliseTestPath(root, value) || '.';
+  });
+  log('Listing Vitest test files…');
+  const lister = makeRunner({ root, config, project, isolate, timeoutMs });
   const suite = await lister.list();
-  suite.files = selectFiles(suite.files, include);
+  suite.files = selectFiles(suite.files, include, exclude);
+  checkProjectInterleaving(suite, suite.files);
   const warnings: string[] = [];
+  if (noIsolate) {
+    warnings.push('File isolation was disabled via --no-isolate; findings may not reproduce under the project default config.');
+  }
   checkVitestSupport(suite.vitestVersion, warnings);
-  console.log(`Vitest ${suite.vitestVersion}: ${suite.files.length} test file(s).`);
+  log(`Vitest ${suite.vitestVersion}: ${suite.files.length} test file(s).`);
+  logActiveProjects(suite, suite.files, noIsolate, log);
 
   const id = newInvestigationId();
   const capsule = Capsule.create(root, id);
-  const runner = makeRunner({ root, config, project, timeoutMs, logDir: capsule.logDir });
+  const runner = makeRunner({ root, config, project, isolate, timeoutMs, logDir: capsule.logDir });
   const fingerprint = computeFingerprint({
     root,
     vitestVersion: suite.vitestVersion,
     configFile: suite.configFile,
     files: suite.files,
+    isolateOverride: isolate,
   });
   const now = new Date().toISOString();
 
   const manifestOrder: Manifest['options']['order'] =
-    orderRaw !== undefined ? { source: 'explicit', file: orderRaw } : seed !== undefined ? { source: 'seed', seed } : undefined;
+    orderRaw !== undefined
+      ? { source: 'explicit', file: orderRaw }
+      : seed !== undefined
+        ? { source: 'seed', seed }
+        : reverse
+          ? { source: 'reverse' }
+          : undefined;
   const manifestOptions: Manifest['options'] = {
     ...(include.length ? { include } : {}),
+    ...(exclude.length ? { exclude } : {}),
+    ...(noIsolate ? { isolate: false as const } : {}),
     confirm,
     probeRuns,
     maxRuns,
@@ -457,9 +591,11 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
   const investigationOrder: InvestigateOptions['order'] =
     manifestOrder?.source === 'seed'
       ? { source: 'seed', seed: manifestOrder.seed }
-      : manifestOrder?.source === 'explicit' && orderFiles
-        ? { source: 'explicit', files: orderFiles }
-        : undefined;
+      : manifestOrder?.source === 'reverse'
+        ? { source: 'reverse' }
+        : manifestOrder?.source === 'explicit' && orderFiles
+          ? { source: 'explicit', files: orderFiles }
+          : undefined;
   const options: InvestigateOptions = {
     files: suite.files,
     ...(investigationOrder !== undefined ? { order: investigationOrder } : {}),
@@ -475,17 +611,19 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
     ...(testNames !== undefined ? { testNames } : {}),
   };
 
-  return runAndRecord(capsule, manifest, runner, options);
+  return runAndRecord(capsule, manifest, runner, options, json);
 }
 
 async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<number> {
   if (resumeRef.trim() === '') throw new UsageError('Option --resume requires an investigation id or capsule path.');
+  const json = p.flags.has('json');
+  const log = makeLogger(json);
   const allowedValues = new Set(['root', 'max-runs', 'max-time', 'timeout']);
   for (const name of p.values.keys()) {
     if (name !== 'resume' && !allowedValues.has(name)) throw new UsageError(`--${name} cannot be used with --resume.`);
   }
   for (const name of p.flags) {
-    throw new UsageError(`--${name} cannot be used with --resume.`);
+    if (name !== 'json') throw new UsageError(`--${name} cannot be used with --resume.`);
   }
 
   const root = resolveRoot(p);
@@ -495,8 +633,12 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
 
   const resumable = manifest.status === 'running' || manifest.status === 'interrupted' || manifest.status === 'budget-exhausted' || manifest.status === 'error';
   if (!resumable) {
-    console.log(`Investigation ${manifest.id} is already complete (outcome: ${manifest.status}).`);
-    console.log(`  ${manifest.message}`);
+    if (json) {
+      printSummary(manifest, true);
+    } else {
+      console.log(`Investigation ${manifest.id} is already complete (outcome: ${manifest.status}).`);
+      console.log(`  ${manifest.message}`);
+    }
     return exitCodeForOutcome(manifest.status);
   }
 
@@ -506,16 +648,19 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
   const maxTimeMs = maxTimeSeconds !== undefined ? secondsToMs(maxTimeSeconds, 0) : manifest.options.maxTimeMs;
   const timeoutSeconds = parseNumberOption('timeout', getValue(p, 'timeout'));
   const timeoutMs = timeoutSeconds !== undefined ? secondsToMs(timeoutSeconds, 0) : manifest.options.timeoutMs;
+  const isolate = manifest.options.isolate;
 
-  console.log(`Resuming ${manifest.id}…`);
+  log(`Resuming ${manifest.id}…`);
   const lister = makeRunner({
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
   });
   const suite = await lister.list();
-  suite.files = selectFiles(suite.files, manifest.options.include);
+  suite.files = selectFiles(suite.files, manifest.options.include, manifest.options.exclude);
+  checkProjectInterleaving(suite, suite.files);
   const warnings = [...manifest.warnings];
   checkVitestSupport(suite.vitestVersion, warnings);
 
@@ -524,6 +669,7 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
     vitestVersion: suite.vitestVersion,
     configFile: suite.configFile,
     files: suite.files,
+    isolateOverride: isolate,
   });
   const diffs = compareFingerprints(manifest.fingerprint, fingerprint);
   const major = diffs.filter((d) => d.severity === 'major');
@@ -541,6 +687,8 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
   const manifestOrder = manifest.options.order;
   if (manifestOrder?.source === 'seed') {
     investigationOrder = { source: 'seed', seed: manifestOrder.seed };
+  } else if (manifestOrder?.source === 'reverse') {
+    investigationOrder = { source: 'reverse' };
   } else if (manifestOrder?.source === 'explicit') {
     let files: string[] | undefined;
     if (manifestOrder.file) {
@@ -588,11 +736,12 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
     logDir: capsule.logDir,
   });
   setLatest(root, manifest.id);
-  return runAndRecord(capsule, manifest, runner, options);
+  return runAndRecord(capsule, manifest, runner, options, json);
 }
 
 async function runAndRecord(
@@ -600,7 +749,9 @@ async function runAndRecord(
   manifest: Manifest,
   runner: VitestRunner,
   options: InvestigateOptions,
+  json: boolean,
 ): Promise<number> {
+  const log = makeLogger(json);
   manifest.status = 'running';
   manifest.message = 'Investigation running.';
   manifest.updatedAt = new Date().toISOString();
@@ -612,7 +763,7 @@ async function runAndRecord(
     const run = await withSignalHandling(async (signal) => {
       runner.setSignal(signal);
       const investigation = new Investigation(runner, capsule, options, {
-        log: (message) => console.log(message),
+        log,
         signal,
       });
       return investigation.run();
@@ -620,7 +771,7 @@ async function runAndRecord(
     applyResult(manifest, run.value, capsule.experiments);
     capsule.writeManifest(manifest);
     writeReport(capsule, manifest);
-    printSummary(manifest);
+    printSummary(manifest, json);
     return exitCodeForOutcome(run.value.outcome, run.signalCode);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -659,6 +810,8 @@ async function runReplay(p: ParsedArgs): Promise<number> {
     console.log(REPLAY_HELP);
     return 0;
   }
+  const json = p.flags.has('json');
+  const log = makeLogger(json);
   expectPositionals(p, 1);
   const root = resolveRoot(p);
   const ref = p.positionals[0] ?? 'latest';
@@ -675,31 +828,35 @@ async function runReplay(p: ParsedArgs): Promise<number> {
   const times = parseIntOption('times', getValue(p, 'times'), 1, 1);
   const timeoutSeconds = parseNumberOption('timeout', getValue(p, 'timeout'));
   const timeoutMs = timeoutSeconds !== undefined ? secondsToMs(timeoutSeconds, 0) : manifest.options.timeoutMs;
+  const isolate = manifest.options.isolate;
 
   const lister = makeRunner({
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
   });
   const suite = await lister.list();
-  suite.files = selectFiles(suite.files, manifest.options.include);
+  suite.files = selectFiles(suite.files, manifest.options.include, manifest.options.exclude);
   const fingerprint = computeFingerprint({
     root,
     vitestVersion: suite.vitestVersion,
     configFile: suite.configFile,
     files: suite.files,
+    isolateOverride: isolate,
   });
   const diffs = compareFingerprints(manifest.fingerprint, fingerprint);
   if (diffs.length > 0) {
-    console.log(`Warning: current checkout differs from the recorded fingerprint: ${formatDiffs(diffs)}`);
+    log(`Warning: current checkout differs from the recorded fingerprint: ${formatDiffs(diffs)}`);
   }
 
-  console.log(`Replaying: ${sequence.join(' → ')} ×${times}`);
+  log(`Replaying: ${sequence.join(' → ')} ×${times}`);
   const runner = makeRunner({
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
   });
   const verdicts: Verdict[] = [];
@@ -712,15 +869,19 @@ async function runReplay(p: ParsedArgs): Promise<number> {
       : classification.victimFailing.length > 0
         ? ` (failing: ${classification.victimFailing.join(', ')})`
         : '';
-    console.log(`  ${i + 1}/${times}: ${classification.verdict}${detail}`);
+    log(`  ${i + 1}/${times}: ${classification.verdict}${detail}`);
   }
 
-  if (verdicts.every((v) => v === 'expected-failure')) {
+  const reproduced = verdicts.every((v) => v === 'expected-failure');
+  const combined = combine(verdicts);
+  if (json) {
+    console.log(JSON.stringify({ id: manifest.id, reproduced, sequence, verdicts, combined }));
+  } else if (reproduced) {
     console.log(`Reproduced: ${victim} failed as recorded in all ${times} replay run(s).`);
-    return 0;
+  } else {
+    console.log(`Replay did not reproduce the recorded failure in every run (${verdicts.join(', ')}; combined: ${combined}).`);
   }
-  console.log(`Replay did not reproduce the recorded failure in every run (${verdicts.join(', ')}; combined: ${combine(verdicts)}).`);
-  return 1;
+  return reproduced ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -732,6 +893,8 @@ async function runVerify(p: ParsedArgs): Promise<number> {
     console.log(VERIFY_HELP);
     return 0;
   }
+  const json = p.flags.has('json');
+  const log = makeLogger(json);
   expectPositionals(p, 1);
   const root = resolveRoot(p);
   const ref = p.positionals[0] ?? 'latest';
@@ -750,52 +913,61 @@ async function runVerify(p: ParsedArgs): Promise<number> {
   const timeoutSeconds = parseNumberOption('timeout', getValue(p, 'timeout'));
   const timeoutMs = timeoutSeconds !== undefined ? secondsToMs(timeoutSeconds, 0) : manifest.options.timeoutMs;
   const force = p.flags.has('force');
+  const isolate = manifest.options.isolate;
 
   const lister = makeRunner({
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
   });
   const suite = await lister.list();
-  suite.files = selectFiles(suite.files, manifest.options.include);
+  suite.files = selectFiles(suite.files, manifest.options.include, manifest.options.exclude);
   const fingerprint = computeFingerprint({
     root,
     vitestVersion: suite.vitestVersion,
     configFile: suite.configFile,
     files: suite.files,
+    isolateOverride: isolate,
   });
   const diffs = compareFingerprints(manifest.fingerprint, fingerprint);
   const major = diffs.filter((d) => d.severity === 'major');
-  console.log(`Verifying ${manifest.id} against Vitest ${suite.vitestVersion} (${suite.files.length} test files)…`);
+  const compatible = major.length === 0;
+  log(`Verifying ${manifest.id} against Vitest ${suite.vitestVersion} (${suite.files.length} test files)…`);
   if (diffs.length === 0) {
-    console.log('Environment: matches the recorded fingerprint.');
+    log('Environment: matches the recorded fingerprint.');
   } else {
-    console.log('Environment differences:');
+    log('Environment differences:');
     for (const d of diffs) {
-      console.log(`  ${d.severity}: ${d.field}: recorded ${String(d.recorded)} → current ${String(d.current)}`);
+      log(`  ${d.severity}: ${d.field}: recorded ${String(d.recorded)} → current ${String(d.current)}`);
     }
   }
-  if (major.length > 0 && !force) {
-    console.log(
-      `Incompatible environment: ${major.map((d) => d.field).join(', ')} changed since the capsule was created. Not running verification; use --force to run checks anyway.`,
-    );
+  if (!compatible && !force) {
+    const message = `Incompatible environment: ${major.map((d) => d.field).join(', ')} changed since the capsule was created. Not running verification; use --force to run checks anyway.`;
+    if (json) {
+      console.log(JSON.stringify({ id: manifest.id, verified: false, compatible: false, diffs, checks: [] }));
+    } else {
+      console.log(message);
+    }
     return 1;
   }
-  if (major.length > 0) {
-    console.log('Warning: --force given; checks run in a different environment and do not promise reproduction.');
+  if (!compatible) {
+    log('Warning: --force given; checks run in a different environment and do not promise reproduction.');
   } else if (diffs.length > 0) {
-    console.log('Minor environment differences noted; running verification.');
+    log('Minor environment differences noted; running verification.');
   }
 
   const runner = makeRunner({
     root,
     config: manifest.options.config,
     project: manifest.options.project,
+    isolate,
     timeoutMs,
   });
   let allOk = true;
   let checkNumber = 0;
+  const checks: { label: string; files: string[]; verdicts: Verdict[]; ok: boolean }[] = [];
   const check = async (
     label: string,
     files: string[],
@@ -812,22 +984,27 @@ async function runVerify(p: ParsedArgs): Promise<number> {
         ? verdicts.every((v) => v === 'pass' || v === 'unexpected-failure')
         : verdicts.every((v) => v === expectation);
     if (!ok) allOk = false;
+    checks.push({ label, files, verdicts, ok });
     const expectedText = expectation === 'removal' ? 'pass or unexpected-failure' : expectation;
-    console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}: ${verdicts.join(', ')} (expected ${expectedText})`);
+    log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}: ${verdicts.join(', ')} (expected ${expectedText})`);
   };
 
-  console.log(`Verification (${confirm} run(s) per check):`);
+  log(`Verification (${confirm} run(s) per check):`);
   await check(`victim alone (${victim})`, [victim], 'pass');
   await check(`polluters + victim (${sequence.join(' → ')})`, sequence, 'expected-failure');
   const polluters = sequence.slice(0, -1);
   for (const polluter of polluters) {
     await check(`without ${polluter}`, sequence.filter((f) => f !== polluter), 'removal');
   }
-  console.log(
-    allOk
-      ? 'Verified: the minimal sequence reproduces and every listed polluter is required.'
-      : 'Verification failed: at least one check did not meet its expected outcome.',
-  );
+  if (json) {
+    console.log(JSON.stringify({ id: manifest.id, verified: allOk, compatible, diffs, checks }));
+  } else {
+    console.log(
+      allOk
+        ? 'Verified: the minimal sequence reproduces and every listed polluter is required.'
+        : 'Verification failed: at least one check did not meet its expected outcome.',
+    );
+  }
   return allOk ? 0 : 1;
 }
 
@@ -840,6 +1017,7 @@ async function runExport(p: ParsedArgs): Promise<number> {
     console.log(EXPORT_HELP);
     return 0;
   }
+  const json = p.flags.has('json');
   expectPositionals(p, 1);
   const root = resolveRoot(p);
   const ref = p.positionals[0] ?? 'latest';
@@ -866,13 +1044,24 @@ async function runExport(p: ParsedArgs): Promise<number> {
 
   const relative = path.relative(root, outDir);
   const shown = relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative.split(path.sep).join('/') : outDir;
-  console.log(`Exported sanitised capsule ${manifest.id} to ${shown}`);
-  console.log('  Files: manifest.json, journal.jsonl, report.html (raw runner logs are never included)');
-  console.log(
-    includeErrors
-      ? '  Error messages: kept, with project and home paths redacted'
-      : '  Error messages: removed (use --include-errors to keep them path-redacted)',
-  );
+  if (json) {
+    console.log(
+      JSON.stringify({
+        id: manifest.id,
+        outDir: shown,
+        includeErrors,
+        redactions: sanitizedManifest.redactions ?? [],
+      }),
+    );
+  } else {
+    console.log(`Exported sanitised capsule ${manifest.id} to ${shown}`);
+    console.log('  Files: manifest.json, journal.jsonl, report.html (raw runner logs are never included)');
+    console.log(
+      includeErrors
+        ? '  Error messages: kept, with project and home paths redacted'
+        : '  Error messages: removed (use --include-errors to keep them path-redacted)',
+    );
+  }
   return 0;
 }
 

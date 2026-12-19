@@ -19,6 +19,10 @@ export function canonicalOrder(files: readonly string[]): string[] {
   return [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+export function reverseOrder(files: readonly string[]): string[] {
+  return canonicalOrder(files).reverse();
+}
+
 /** Fisher–Yates shuffle of the canonical order. */
 export function seededOrder(files: readonly string[], seed: number): string[] {
   const out = canonicalOrder(files);

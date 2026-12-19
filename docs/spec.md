@@ -44,16 +44,27 @@ kept so they can be split when a second runner adapter exists.
 * Each probe runs in a **fresh Node child process** that loads the project's own
   Vitest (`vitest/node`) and config, then runs exactly the requested files.
 * Overrides applied to every probe: custom sequencer (exact order),
-  `fileParallelism: false` (one worker, serial), `retry: 0`, `bail: 0`,
-  `watch: false`, coverage off, `sequence.shuffle: false`. The project's
-  `isolate`, pool, environment, setup files and mocks config are preserved.
-* The actual execution order is recorded from reporter events and compared with
-  the requested order. Missing, repeated or reordered starts, unhandled errors
-  and timeouts stop the investigation with `error`. Resume retries those
-  experiments while retaining their journal entries.
-* Repeatable `--include` selects literal files and directory subtrees from
-  Vitest discovery before the baseline, ordering and fingerprinting. Resume,
-  replay and verification reuse the recorded selectors.
+  `fileParallelism: false`, `maxWorkers: 1` (one worker, serial), `retry: 0`,
+  `bail: 0`, `watch: false`, coverage off, `sequence.shuffle: false`. The
+  project's `isolate`, pool, environment, setup files and mocks config are
+  preserved unless the user explicitly passes `--no-isolate` (which sets
+  `isolate: false`, records a warning, and adds `isolateOverride: false` to the
+  capsule fingerprint).
+* Multi-project suites whose active files span incompatible isolation modes or
+  `sequence.groupOrder` values fail fast with `--project` guidance rather than
+  producing misleading interleaving errors.
+* The actual execution order is recorded from reporter events
+  (`onTestModuleStart` and `onTestModuleEnd` deduplicated per module for
+  Vitest 3.2 early import failures) and compared with the requested order.
+  Startup/globalSetup failures with zero scheduled files report the underlying
+  unhandled error instead of an order mismatch. Missing, repeated or reordered
+  starts, unhandled errors and timeouts stop the investigation with `error`.
+  Resume retries those experiments while retaining their journal entries.
+* Repeatable `--include` and `--exclude` select or remove literal files and
+  directory subtrees from Vitest discovery before the baseline, ordering and
+  fingerprinting. Resume, replay and verification reuse the recorded selectors.
+* `--json` emits a single JSON document on stdout for `investigate`, `replay`,
+  `verify`, and `export`, routing progress logs and warnings to stderr.
 * Probes have a timeout; the whole process group is killed on timeout/cancel.
 * Supported: Vitest **3.2+, 4.x, 5.x**; file-level ordering only.
 
@@ -61,7 +72,9 @@ kept so they can be split when a second runner adapter exists.
 
 1. **Preflight** — resolve project Vitest, list test files (respecting the config).
 2. **Baseline** — run the canonical order (sorted paths) once; record existing failures.
-3. **Order** — use `--order`, `--seed`, or `--discover` (seeds 1..N within budget).
+3. **Order** — use `--order`, `--seed`, `--reverse` (reverse canonical order),
+   or `--discover` (unique seeded orders, deduplicated against canonical and
+   earlier seeds, continuing past candidates already proven ordinary or unstable).
 4. **Victim** — choose the failing file (`--victim` overrides; new failures first).
    The *target failure* is the set of failing tests in the victim (`--test` narrows it).
 5. **Validate** — victim alone passes ×`confirm`; prefix+victim reproduces ×`confirm`.

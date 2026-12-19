@@ -139,4 +139,25 @@ describe('compareFingerprints', () => {
     expect(changed.map((d) => d.field).sort()).toEqual(['configFile', 'gitDirty', 'lockfile', 'os']);
     expect(changed.every((d) => d.severity === 'minor')).toBe(true);
   });
+
+  it('classifies isolateOverride differences as major', () => {
+    const root = workspace();
+    const withOverride = computeFingerprint({
+      root,
+      vitestVersion: '5.1.2',
+      files: ['a.test.ts'],
+      isolateOverride: false,
+    });
+    const withoutOverride = computeFingerprint({
+      root,
+      vitestVersion: '5.1.2',
+      files: ['a.test.ts'],
+    });
+    expect(withOverride.isolateOverride).toBe(false);
+    expect(withoutOverride.isolateOverride).toBeUndefined();
+    const diffs = compareFingerprints(withOverride, withoutOverride);
+    expect(diffs).toEqual([
+      { field: 'isolateOverride', recorded: false, current: undefined, severity: 'major' },
+    ]);
+  });
 });

@@ -52,10 +52,14 @@ export function renderReport(manifest: Manifest, journal: readonly ExperimentRec
 </header>`);
 
   if (manifest.sequence && manifest.sequence.length > 0) {
+    const isolationNote =
+      manifest.options.isolate === false
+        ? 'with file isolation disabled via --no-isolate'
+        : "with the project's own configuration";
     sections.push(`<section><h2>Minimal reproduction</h2>
 ${fileList(manifest.sequence, victim)}
 ${manifest.replay ? `<p>Replay:</p><pre>${escapeHtml(manifest.replay)}</pre>` : ''}
-<p class="note">1-minimal: removing any single polluter makes the target failure disappear. Files run serially in one worker, in this order, with the project's own configuration.</p>
+<p class="note">1-minimal: removing any single polluter makes the target failure disappear. Files run serially in one worker, in this order, ${isolationNote}.</p>
 </section>`);
   } else if (r?.partial && r.partial.length > 0 && victim) {
     sections.push(`<section><h2>Partial result (incomplete)</h2>

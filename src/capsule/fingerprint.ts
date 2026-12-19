@@ -19,6 +19,7 @@ export interface Fingerprint {
   gitDirty?: boolean;
   testFilesHash: string;
   testFileCount: number;
+  isolateOverride?: false;
 }
 
 const LOCKFILES: [string, string][] = [
@@ -64,6 +65,7 @@ export function computeFingerprint(input: {
   vitestVersion: string;
   configFile?: string;
   files: readonly string[];
+  isolateOverride?: false;
 }): Fingerprint {
   const { root } = input;
   const fp: Fingerprint = {
@@ -74,6 +76,7 @@ export function computeFingerprint(input: {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'unknown',
     testFilesHash: hashFileList(input.files),
     testFileCount: input.files.length,
+    ...(input.isolateOverride === false ? { isolateOverride: false } : {}),
   };
 
   if (input.configFile && existsSync(input.configFile)) {

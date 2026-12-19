@@ -9,7 +9,10 @@ import type { DriverRequest, ListResult, RunResult } from './protocol.js';
 export interface VitestRunnerOptions {
   root: string;
   config?: string;
+  /** Vitest project names to include. */
   project?: string[];
+  /** Override file isolation when set to false. */
+  isolate?: boolean;
   /** Per-probe timeout. */
   timeoutMs: number;
   /** Directory for raw per-run logs; omitted = logs discarded. */
@@ -21,8 +24,9 @@ export interface VitestRunnerOptions {
 export interface SuiteInfo {
   vitestVersion: string;
   configFile?: string;
-  projects: { name: string; isolate?: boolean; pool?: string }[];
+  projects: { name: string; isolate?: boolean; pool?: string; groupOrder?: number }[];
   files: string[];
+  fileProjects: Record<string, string>;
 }
 
 const DRIVER = fileURLToPath(new URL('./driver.js', import.meta.url));
@@ -60,11 +64,19 @@ export class VitestRunner implements SequenceRunner {
           .join(', ')}`,
       );
     }
+    const fileProjects: Record<string, string> = {};
+    const files: string[] = [];
+    for (const file of result.files) {
+      const rel = toRelative(this.options.root, file.moduleId);
+      files.push(rel);
+      fileProjects[rel] = file.project;
+    }
     return {
       vitestVersion: result.vitestVersion,
       configFile: result.configFile,
       projects: result.projects,
-      files: ids.map((id) => toRelative(this.options.root, id)),
+      files,
+      fileProjects,
     };
   }
 
@@ -80,6 +92,14 @@ export class VitestRunner implements SequenceRunner {
     if (!result.ok) return { kind: 'runner-error', message: result.error, durationMs, logFile };
 
     const root = this.options.root;
+    if (result.sortedOrder.length === 0 && result.unhandledErrors.length > 0) {
+      return {
+        kind: 'runner-error',
+        message: `Vitest failed before running tests: ${result.unhandledErrors[0]}`,
+        durationMs,
+        logFile,
+      };
+    }
     const sorted = result.sortedOrder.map((f) => toRelative(root, f));
     if (sorted.join('\n') !== files.join('\n')) {
       return {
@@ -114,7 +134,14 @@ export class VitestRunner implements SequenceRunner {
     const o = this.options;
     const work = mkdtempSync(path.join(tmpdir(), 'polluter-'));
     const resultPath = path.join(work, 'result.json');
-    const request = { ...partial, root: o.root, config: o.config, project: o.project, resultPath } as DriverRequest;
+    const request = {
+      ...partial,
+      root: o.root,
+      config: o.config,
+      project: o.project,
+      ...(o.isolate !== undefined ? { isolate: o.isolate } : {}),
+      resultPath,
+    } as DriverRequest;
     const requestPath = path.join(work, 'request.json');
     writeFileSync(requestPath, JSON.stringify(request));
 

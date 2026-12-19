@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalOrder, prng, seededOrder } from '../../src/core/order.js';
+import { canonicalOrder, prng, reverseOrder, seededOrder } from '../../src/core/order.js';
 
-describe('canonicalOrder', () => {
+describe('canonicalOrder / reverseOrder', () => {
   it('sorts lexicographically without mutating the input', () => {
     const input = ['src/z.test.ts', 'src/a.test.ts', 'src/m.test.ts'];
     expect(canonicalOrder(input)).toEqual(['src/a.test.ts', 'src/m.test.ts', 'src/z.test.ts']);
     expect(input).toEqual(['src/z.test.ts', 'src/a.test.ts', 'src/m.test.ts']);
+  });
+
+  it('reverses canonical order deterministically regardless of input order', () => {
+    const a = ['src/m.test.ts', 'src/a.test.ts', 'src/z.test.ts'];
+    const b = ['src/a.test.ts', 'src/z.test.ts', 'src/m.test.ts'];
+    expect(reverseOrder(a)).toEqual(['src/z.test.ts', 'src/m.test.ts', 'src/a.test.ts']);
+    expect(reverseOrder(b)).toEqual(reverseOrder(a));
+    expect(a).toEqual(['src/m.test.ts', 'src/a.test.ts', 'src/z.test.ts']);
   });
 });
 

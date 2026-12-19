@@ -124,4 +124,12 @@ describe('renderReport', () => {
     expect(html).not.toContain('Verification');
     expect(html).not.toContain('Victim candidates');
   });
+
+  it('notes when file isolation was disabled via --no-isolate', () => {
+    const manifest = makeManifest();
+    manifest.options.isolate = false;
+    const html = renderReport(manifest, makeJournal(), { reportDir: '/proj', includeLogs: false });
+    expect(html).toContain('with file isolation disabled via --no-isolate');
+    expect(html).not.toContain("with the project's own configuration");
+  });
 });

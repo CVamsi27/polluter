@@ -669,3 +669,92 @@ it('rejects a baseline with unhandled worker errors', async () => {
   expect(result.outcome).toBe('error');
   expect(result.message).toContain('unhandled');
 });
+
+describe('Investigation: reverse order and smarter discovery', () => {
+  it('finds and minimizes a reverse-order pollution failure', async () => {
+    const files = ['aa-victim.test.ts', 'mm-noise.test.ts', 'zz-polluter.test.ts'];
+    const behavior = (seq: string[]): RunObservation => {
+      const i = seq.indexOf('aa-victim.test.ts');
+      const polluted = i >= 0 && seq.slice(0, i).includes('zz-polluter.test.ts');
+      return completed(seq, polluted ? { 'aa-victim.test.ts': ['leaks'] } : {});
+    };
+    const runner = new FakeRunner((seq) => behavior(seq));
+    const result = await new Investigation(runner, new MemoryStore(), opts({ files, order: { source: 'reverse' } })).run();
+    expect(result.outcome).toBe('minimized');
+    expect(result.orderSource).toBe('reverse');
+    expect(result.order).toEqual(['zz-polluter.test.ts', 'mm-noise.test.ts', 'aa-victim.test.ts']);
+    expect(result.minimal).toEqual(['zz-polluter.test.ts']);
+  });
+
+  it('continues discovery past an ordinary failure without re-testing it alone', async () => {
+    const files = ['a.test.ts', 'b.test.ts', 'ordinary.test.ts', 'p.test.ts', 'victim.test.ts'];
+    let ordinaryAloneCalls = 0;
+    // Pick two seeds: first fails only ordinary (after index 0), second fails both ordinary and victim (after p).
+    let ordinaryOnlySeed = -1;
+    let victimSeed = -1;
+    for (let s = 1; s <= 100; s++) {
+      const o = seededOrder(files, s);
+      if (ordinaryOnlySeed < 0 && o.indexOf('ordinary.test.ts') > 0 && o.indexOf('p.test.ts') > o.indexOf('victim.test.ts')) {
+        ordinaryOnlySeed = s;
+      } else if (
+        ordinaryOnlySeed > 0 &&
+        s > ordinaryOnlySeed &&
+        o.indexOf('p.test.ts') < o.indexOf('victim.test.ts') &&
+        o.indexOf('victim.test.ts') > 0
+      ) {
+        victimSeed = s;
+        break;
+      }
+    }
+    expect(ordinaryOnlySeed).toBeGreaterThan(0);
+    expect(victimSeed).toBeGreaterThan(ordinaryOnlySeed);
+
+    const runner = new FakeRunner((seq) => {
+      if (seq.length === 1 && seq[0] === 'ordinary.test.ts') {
+        ordinaryAloneCalls++;
+        return completed(seq, { 'ordinary.test.ts': ['always'] });
+      }
+      const isBaseline = seq.join(',') === [...files].sort().join(',');
+      const i = seq.indexOf('victim.test.ts');
+      const polluted = !isBaseline && i >= 0 && seq.slice(0, i).includes('p.test.ts');
+      return completed(seq, {
+        ...(seq.includes('ordinary.test.ts') ? { 'ordinary.test.ts': ['always'] } : {}),
+        ...(polluted ? { 'victim.test.ts': ['leaks'] } : {}),
+      });
+    });
+
+    const result = await new Investigation(
+      runner,
+      new MemoryStore(),
+      opts({
+        files,
+        discover: true,
+        discoverStartSeed: ordinaryOnlySeed,
+        discoverSeeds: victimSeed - ordinaryOnlySeed + 1,
+      }),
+    ).run();
+    expect(result.outcome).toBe('minimized');
+    expect(result.victim).toBe('victim.test.ts');
+    expect(result.minimal).toEqual(['p.test.ts']);
+    // ordinary.test.ts was tested alone once (confirm=2 -> 2 runs) and not re-tested on subsequent seeds.
+    expect(ordinaryAloneCalls).toBe(2);
+  });
+
+  it('deduplicates permutations and stops after exhausting unique orders on small suites', async () => {
+    const twoFiles = ['a.test.ts', 'b.test.ts'];
+    const runner2 = new FakeRunner((seq) => completed(seq, {}));
+    const result2 = await new Investigation(runner2, new MemoryStore(), opts({ files: twoFiles, discoverSeeds: 25 })).run();
+    expect(result2.outcome).toBe('no-failure-found');
+    // Baseline (canonical) + the single other unique permutation = 2 runs total.
+    expect(result2.runs).toBe(2);
+
+    const threeFiles = ['a.test.ts', 'b.test.ts', 'c.test.ts'];
+    const runner3 = new FakeRunner((seq) => completed(seq, {}));
+    const result3 = await new Investigation(runner3, new MemoryStore(), opts({ files: threeFiles, discoverSeeds: 25 })).run();
+    expect(result3.outcome).toBe('no-failure-found');
+    // 3! = 6 unique permutations total (1 baseline + 5 discovery).
+    expect(result3.runs).toBe(6);
+    const uniqueOrders = new Set(runner3.calls.map((c) => c.join(',')));
+    expect(uniqueOrders.size).toBe(6);
+  });
+});

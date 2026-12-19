@@ -36,7 +36,7 @@ export function classify(observation: RunObservation, victim: string, target: re
     return { verdict: observation.kind, victimFailing: [], note: observation.message };
   }
 
-  const mismatch = orderMismatch(observation.requestedOrder, observation.actualOrder);
+  const mismatch = runProblem(observation);
   if (mismatch) return { verdict: 'runner-error', victimFailing: [], note: mismatch };
 
   const module = observation.modules.find((m) => m.file === victim);
@@ -55,21 +55,22 @@ export function classify(observation: RunObservation, victim: string, target: re
   return { verdict: 'unexpected-failure', victimFailing };
 }
 
-/**
- * The runner must execute files exactly in the requested order. Files that
- * crash before starting may be missing from `actual`, so compare the relative
- * order of the files that did start.
- */
+/** A partial execution cannot establish a clean run or a reliable reproduction. */
+export function runProblem(observation: Extract<RunObservation, { kind: 'completed' }>): string | undefined {
+  const mismatch = orderMismatch(observation.requestedOrder, observation.actualOrder);
+  if (mismatch) return mismatch;
+  if (observation.unhandledErrors.length) {
+    return `Runner reported ${observation.unhandledErrors.length} unhandled error(s). Check the private runner log.`;
+  }
+  return undefined;
+}
+
 export function orderMismatch(requested: readonly string[], actual: readonly string[]): string | undefined {
   const requestedSet = new Set(requested);
   const unexpected = actual.filter((f) => !requestedSet.has(f));
   if (unexpected.length > 0) return `Runner executed files that were not requested: ${unexpected.join(', ')}`;
-  const actualSet = new Set(actual);
-  const expected = requested.filter((f) => actualSet.has(f));
-  for (let i = 0; i < expected.length; i++) {
-    if (expected[i] !== actual[i]) {
-      return `Runner did not honour the requested order (expected ${expected.join(' → ')}, got ${actual.join(' → ')}).`;
-    }
+  if (requested.length !== actual.length || requested.some((file, i) => file !== actual[i])) {
+    return `Runner did not honour the requested order (expected ${requested.join(' → ')}, got ${actual.join(' → ')}).`;
   }
   return undefined;
 }

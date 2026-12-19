@@ -27,6 +27,7 @@ import {
   UsageError,
   VERSION,
   normaliseTestPath,
+  selectFiles,
   parseNumberOption,
   parseIntOption,
   readOrderFile,
@@ -74,6 +75,7 @@ Budget and timing:
 Project:
   --root <dir>             Project root (default: current directory)
   --config <file>          Vitest config file (default: let Vitest discover it)
+  --include <path>         Select a test file or directory (literal, repeatable)
   --project <name>         Restrict to a Vitest project (repeatable or comma-separated)
 
 Resume:
@@ -145,6 +147,7 @@ const INVESTIGATE_SPEC: CommandSpec = {
     root: 'value',
     config: 'value',
     project: 'multi',
+    include: 'multi',
     order: 'value',
     seed: 'value',
     discover: 'boolean',
@@ -385,9 +388,14 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
   if (victimRaw !== undefined && victimRaw.trim() === '') throw new UsageError('Option --victim requires a test file.');
   const victim = victimRaw !== undefined ? normaliseTestPath(root, victimRaw) : undefined;
 
+  const include = getValues(p, 'include').map(value => {
+    if (!value.trim()) throw new UsageError('Option --include requires a file or directory.');
+    return normaliseTestPath(root, value) || '.';
+  });
   console.log('Listing Vitest test files…');
   const lister = makeRunner({ root, config, project, timeoutMs });
   const suite = await lister.list();
+  suite.files = selectFiles(suite.files, include);
   const warnings: string[] = [];
   checkVitestSupport(suite.vitestVersion, warnings);
   console.log(`Vitest ${suite.vitestVersion}: ${suite.files.length} test file(s).`);
@@ -406,6 +414,7 @@ async function startInvestigation(argv: string[], p: ParsedArgs): Promise<number
   const manifestOrder: Manifest['options']['order'] =
     orderRaw !== undefined ? { source: 'explicit', file: orderRaw } : seed !== undefined ? { source: 'seed', seed } : undefined;
   const manifestOptions: Manifest['options'] = {
+    ...(include.length ? { include } : {}),
     confirm,
     probeRuns,
     maxRuns,
@@ -506,6 +515,7 @@ async function resumeInvestigation(p: ParsedArgs, resumeRef: string): Promise<nu
     timeoutMs,
   });
   const suite = await lister.list();
+  suite.files = selectFiles(suite.files, manifest.options.include);
   const warnings = [...manifest.warnings];
   checkVitestSupport(suite.vitestVersion, warnings);
 
@@ -673,6 +683,7 @@ async function runReplay(p: ParsedArgs): Promise<number> {
     timeoutMs,
   });
   const suite = await lister.list();
+  suite.files = selectFiles(suite.files, manifest.options.include);
   const fingerprint = computeFingerprint({
     root,
     vitestVersion: suite.vitestVersion,
@@ -747,6 +758,7 @@ async function runVerify(p: ParsedArgs): Promise<number> {
     timeoutMs,
   });
   const suite = await lister.list();
+  suite.files = selectFiles(suite.files, manifest.options.include);
   const fingerprint = computeFingerprint({
     root,
     vitestVersion: suite.vitestVersion,

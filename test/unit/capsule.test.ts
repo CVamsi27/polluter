@@ -141,3 +141,15 @@ describe('resolveCapsuleDir', () => {
     expect(() => resolveCapsuleDir(root, 'latest')).toThrow(/Investigation not found/);
   });
 });
+
+it('keeps failed attempts in the journal but reuses the first completed retry on resume', () => {
+  const capsule = Capsule.create(workspace(), 'retry');
+  const baseline = makeJournal()[0]!;
+  capsule.append({ ...baseline, runs: [{ kind: 'timeout', durationMs: 5 }] });
+  expect(capsule.find(baseline.key)).toBeUndefined();
+  capsule.append({ ...baseline, id: 'e0002' });
+  const resumed = new Capsule(capsule.dir);
+  expect(resumed.experiments).toHaveLength(2);
+  expect(resumed.find(baseline.key)?.id).toBe('e0002');
+  expect(resumed.nextId()).toBe('e0003');
+});

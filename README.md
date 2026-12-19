@@ -63,6 +63,9 @@ npx polluter investigate --discover
 npx polluter investigate --seed 184302
 npx polluter investigate --order ci-order.txt
 
+# Limit the baseline and every seeded order to two directories.
+npx polluter investigate --include packages/core --include packages/parser --discover
+
 # 2. Re-run the minimal sequence, check the environment and re-verify it,
 #    and export a sanitised copy to share.
 npx polluter replay .polluter/latest
@@ -92,6 +95,7 @@ id, a capsule directory, or `.polluter/latest`.
 | `--root <dir>` | current directory | Project root. |
 | `--config <file>` | Vitest discovery | Vitest config file. |
 | `--project <name>` | all projects | Restrict to a Vitest project; repeatable or comma-separated. |
+| `--include <path>` | all files | Select a literal file or directory under the project root. Repeat to combine selections. Each path must match. |
 | `--discover` | off | Search seeded orders directly instead of trying baseline failures first. |
 | `--seeds <n>` / `--start-seed <n>` | `25` / `1` | Number and first value of seeds tried by discovery. |
 | `--seed <n>` | — | Investigate this exact seeded order (cannot be combined with `--order` or `--discover`). |
@@ -111,6 +115,15 @@ id, a capsule directory, or `.polluter/latest`.
 `not-reproduced`); `1` when incomplete or failed (`budget-exhausted`,
 `interrupted`, `error`, or a replay/verification failure); `2` for invalid
 usage.
+
+A scoped investigation can only identify polluters inside the selection. The
+capsule records the paths and fingerprints the selected file list for resume,
+replay and verification. An explicit order must stay inside the selection.
+
+A timeout, unhandled runner error, or missing, duplicate or out-of-order file
+stops the investigation with exit code 1. After resolving the problem, use
+`--resume latest` to retry the failed experiment. Earlier completed experiments
+stay cached and the journal retains the failed attempt.
 
 When a victim candidate fails consistently alone, Polluter stops with
 `ordinary-failure` — it is not order dependent. If repetitions disagree it
@@ -155,7 +168,7 @@ always produces a sanitised copy:
 
 - every string in the manifest and journal has absolute project-root paths
   replaced with `<root>` and home-directory paths with `~`;
-- error messages and victim errors are removed unless `--include-errors` is
+- runner error summaries, journal messages and victim errors are removed unless `--include-errors` is
   given (then they are kept path-redacted);
 - raw runner logs are never included, and the exported report has no log links;
 - the manifest’s `redactions` list records exactly what was done.

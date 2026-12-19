@@ -48,7 +48,12 @@ kept so they can be split when a second runner adapter exists.
   `watch: false`, coverage off, `sequence.shuffle: false`. The project's
   `isolate`, pool, environment, setup files and mocks config are preserved.
 * The actual execution order is recorded from reporter events and compared with
-  the requested order; a mismatch is a `runner-error`, never a diagnosis.
+  the requested order. Missing, repeated or reordered starts, unhandled errors
+  and timeouts stop the investigation with `error`. Resume retries those
+  experiments while retaining their journal entries.
+* Repeatable `--include` selects literal files and directory subtrees from
+  Vitest discovery before the baseline, ordering and fingerprinting. Resume,
+  replay and verification reuse the recorded selectors.
 * Probes have a timeout; the whole process group is killed on timeout/cancel.
 * Supported: Vitest **3.2+, 4.x, 5.x**; file-level ordering only.
 

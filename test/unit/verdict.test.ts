@@ -119,10 +119,11 @@ describe('classify', () => {
 });
 
 describe('orderMismatch', () => {
-  it('accepts exact order and crashed (missing) suffix files', () => {
+  it('requires every requested file to start exactly once', () => {
     expect(orderMismatch(['a', 'b', 'c'], ['a', 'b', 'c'])).toBeUndefined();
-    expect(orderMismatch(['a', 'b', 'c'], ['a', 'c'])).toBeUndefined();
-    expect(orderMismatch(['a', 'b'], [])).toBeUndefined();
+    expect(orderMismatch(['a', 'b', 'c'], ['a', 'c'])).toContain('did not honour');
+    expect(orderMismatch(['a', 'b'], [])).toContain('did not honour');
+    expect(orderMismatch(['a'], ['a', 'a'])).toContain('did not honour');
   });
 
   it('rejects reordered, duplicated, or unrequested files', () => {

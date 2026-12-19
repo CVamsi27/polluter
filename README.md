@@ -208,6 +208,8 @@ Stage 1 is deliberately small and honest:
 See [docs/spec.md](docs/spec.md) for the full Stage 1 contract and out-of-scope
 items.
 
+Issues and source: <https://github.com/CVamsi27/polluter>.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

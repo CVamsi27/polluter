@@ -2,8 +2,19 @@
   "name": "polluter",
   "version": "0.1.0",
   "description": "Find the test that pollutes another: reduce order-dependent Vitest failures to a minimal, verified, replayable reproduction.",
+  "homepage": "https://github.com/CVamsi27/polluter#readme",
+  "bugs": {
+    "url": "https://github.com/CVamsi27/polluter/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CVamsi27/polluter.git"
+  },
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "polluter": "./dist/cli/main.js"
   },

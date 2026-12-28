@@ -70,6 +70,8 @@ npx polluter verify .polluter/latest
 npx polluter export .polluter/latest --sanitize
 ```
 
+Use each test path only once. If two lines point to the same file, the CLI reports both line numbers before running tests.
+
 `ci-order.txt` lists one test file per line in execution order (blank lines and
 `#` comments are ignored; paths may be relative to the project root or
 absolute). A capsule reference can be `latest` (the default), an investigation

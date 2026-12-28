@@ -40,11 +40,18 @@ export function normaliseTestPath(root: string, value: string): string {
 export function readOrderFile(root: string, file: string): string[] {
   const full = path.isAbsolute(file) ? file : path.resolve(root, file);
   if (!existsSync(full)) throw new UsageError(`Order file not found: ${file}`);
-  return readFileSync(full, 'utf8')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#'))
-    .map((l) => normaliseTestPath(root, l));
+  const seen = new Map<string, number>();
+  for (const [index, line] of readFileSync(full, 'utf8').split(/\r?\n/).entries()) {
+    const value = line.trim();
+    if (!value || value.startsWith('#')) continue;
+    const test = normaliseTestPath(root, value);
+    const first = seen.get(test);
+    if (first !== undefined) {
+      throw new UsageError(`Duplicate test ${test} in ${file} on lines ${first} and ${index + 1}`);
+    }
+    seen.set(test, index + 1);
+  }
+  return [...seen.keys()];
 }
 
 const useColor = process.stdout.isTTY && !process.env.NO_COLOR;

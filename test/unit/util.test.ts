@@ -67,3 +67,10 @@ describe('CLI option helpers', () => {
     expect(() => readOrderFile(t.dir, 'missing.txt')).toThrow(/Order file not found/);
   });
 });
+
+it('identifies both lines when equivalent order paths are repeated', () => {
+  const t = tempDir();
+  cleanups.push(t.cleanup);
+  writeFileSync(path.join(t.dir, 'order.txt'), '# order\r\na.test.ts\r\n\r\n./a.test.ts\r\n');
+  expect(() => readOrderFile(t.dir, 'order.txt')).toThrow(/a\.test\.ts.*lines 2 and 4/);
+});

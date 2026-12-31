@@ -1,5 +1,20 @@
 # polluter
 
+> **Maintenance notice.** The npm release is being retired. Existing pinned installs and previously saved reproductions can still be used. Keep the original Vitest version, config and lockfile when replaying an investigation.
+
+## Reproduce file-order problems with Vitest
+
+If Vitest is already installed in your project, try a [fixed file shuffle and seed](https://vitest.dev/guide/cli#sequence-shuffle-files). Start with the isolation setting used by your failing suite.
+
+```sh
+npx vitest run --sequence.shuffle.files --sequence.seed=42 --no-file-parallelism --no-cache
+npx vitest run --sequence.shuffle.files --sequence.seed=42 --no-file-parallelism --no-cache --isolate
+```
+
+Keep the file list, seed and runtime fixed between runs. The included `test/fixtures/globals` example on Vitest 5.1.2 failed one of four tests with shared state and passed all four with isolation. A shared filesystem or database can still leak state across isolated files. Fix the cleanup and rerun the original command.
+
+These controls help diagnose shared state. Vitest does not minimize file sequences or read Polluter capsules. For those workflows, retain your existing pinned environment and verify the saved case before removing Polluter. The commands below document the original tool.
+
 **Find the test that pollutes another.** Polluter turns “this test only fails in
 some file orders” into a minimal, verified, replayable reproduction — locally,
 without uploading your code or test history anywhere.

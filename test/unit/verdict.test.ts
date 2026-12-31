@@ -1,28 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { classify, combine, failingTests, failuresByFile, orderMismatch } from '../../src/core/verdict.js';
 import { MODULE_ERROR, type RunObservation } from '../../src/core/types.js';
-import { completed, testModule } from './helpers.js';
+import { completed, moduleFixture } from './helpers.js';
 
 describe('failingTests / failuresByFile', () => {
   it('lists failed tests and adds the module-error pseudo test', () => {
-    const m = testModule('a.test.ts', [
+    const m = moduleFixture('a.test.ts', [
       { name: 'ok', state: 'passed' },
       { name: 'bad', state: 'failed' },
       { name: 'also bad', state: 'failed' },
     ]);
     expect(failingTests(m)).toEqual(['bad', 'also bad']);
 
-    const importFailure = testModule('b.test.ts', [], { state: 'failed', moduleErrors: ['cannot import'] });
+    const importFailure = moduleFixture('b.test.ts', [], { state: 'failed', moduleErrors: ['cannot import'] });
     expect(failingTests(importFailure)).toEqual([MODULE_ERROR]);
 
-    const hookFailure = testModule('c.test.ts', [{ name: 'ok', state: 'passed' }], {
+    const hookFailure = moduleFixture('c.test.ts', [{ name: 'ok', state: 'passed' }], {
       state: 'failed',
       moduleErrors: ['beforeAll threw'],
     });
     expect(failingTests(hookFailure)).toEqual([MODULE_ERROR]);
 
-    expect(failingTests(testModule('d.test.ts', [{ name: 'ok', state: 'passed' }]))).toEqual([]);
-    expect(failingTests(testModule('e.test.ts', [], { state: 'skipped' }))).toEqual([]);
+    expect(failingTests(moduleFixture('d.test.ts', [{ name: 'ok', state: 'passed' }]))).toEqual([]);
+    expect(failingTests(moduleFixture('e.test.ts', [], { state: 'skipped' }))).toEqual([]);
   });
 
   it('maps failing files for completed runs only', () => {
@@ -73,7 +73,7 @@ describe('classify', () => {
         kind: 'completed',
         requestedOrder: ['victim'],
         actualOrder: ['victim'],
-        modules: [testModule('victim', [], { state })],
+        modules: [moduleFixture('victim', [], { state })],
         unhandledErrors: [],
         durationMs: 1,
       };
@@ -88,7 +88,7 @@ describe('classify', () => {
       kind: 'completed',
       requestedOrder: ['victim'],
       actualOrder: ['victim'],
-      modules: [testModule('victim', [], { state: 'skipped' })],
+      modules: [moduleFixture('victim', [], { state: 'skipped' })],
       unhandledErrors: [],
       durationMs: 1,
     };

@@ -33,7 +33,7 @@ export class MemoryStore implements ExperimentStore {
   }
 }
 
-export function testModule(
+export function moduleFixture(
   file: string,
   tests: { name: string; state?: 'passed' | 'failed' | 'skipped' | 'pending'; errors?: string[] }[],
   extra: Partial<ModuleOutcome> = {},
@@ -63,16 +63,16 @@ export function completed(
   const modules: ModuleOutcome[] = sequence.map((file) => {
     const errs = options.moduleErrors?.[file];
     if (errs && errs.length > 0) {
-      return testModule(file, [], { state: 'failed', moduleErrors: errs });
+      return moduleFixture(file, [], { state: 'failed', moduleErrors: errs });
     }
     const tests = failures[file] ?? [];
     if (tests.length > 0) {
-      return testModule(
+      return moduleFixture(
         file,
         tests.map((name) => ({ name, state: 'failed' as const, errors: [`boom in ${file} > ${name}`] })),
       );
     }
-    return testModule(file, [{ name: `${file} passes`, state: 'passed' }]);
+    return moduleFixture(file, [{ name: `${file} passes`, state: 'passed' }]);
   });
   return {
     kind: 'completed',
